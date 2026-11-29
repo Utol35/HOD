@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light;
+  --hod-ink: #261d38;
+  --hod-muted: #615570;
+  --hod-plum: #251c38;
+  --hod-action: #6840cc;
+  --hod-accent: #946ce2;
+  --hod-lilac: #f4eeff;
+  --hod-page: #f7f4fb;
+  --hod-border: #e3d9ee;
+  --hod-plan: #4941aa;
+  --hod-done: #087467;
+  --hod-reserve: #945610;
+  --layout-gap: clamp(14px, 2vw, 24px);
+  --layout-gutter: clamp(12px, 3vw, 32px);
+  --layout-max: 1460px;
+  --layout-radius: 16px;
+}
