@@ -165,6 +165,14 @@ async function learnerSkillChoice(db, ownerId, trackId, studentId) {
 
 function eligibleNextSkill(track, topics, nodeId) {
   const required = topics.filter(topic => !topic.optional);
+  if (required.some(topic => topic.careerId)) {
+    const candidate = required.find(topic => nodeId === 'core-' + topic.id);
+    if (candidate?.careerId) {
+      const prerequisites = new Set(onlyKeys(candidate.prerequisites));
+      const locked = required.some(topic => prerequisites.has(topic.id) && !topic.completed);
+      return candidate.completed || locked ? null : {id:nodeId,title:candidate.name,topicIds:[candidate.id]};
+    }
+  }
   const groupSize = Math.max(1, Math.ceil(required.length / 8));
   for (const subjectId of onlyKeys(track.subjectIds)) {
     const subjectTopics = required.filter(topic => topic.subjectId === subjectId);

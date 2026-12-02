@@ -525,7 +525,21 @@
     literature:'Сопоставить аргумент с текстом произведения и критериями анализа.',
   };
 
-  function getProfile(goal) {
+  function getProfile(goal, includeProfessions = true) {
+    const profession = includeProfessions && !profiles.explore.match.test(goal) && window.HodProfessions.find(goal);
+    if (profession) {
+      const {id,name,program,paths = [],focusPrompt,question,choices} = profession;
+      return {
+        title:name,
+        profession:true,
+        careerId:id,
+        program,
+        focus:focusQuestion(focusPrompt || 'Какую специализацию хотите попробовать?',
+          program.branches.map((branch,index) => ({id:branch.id,label:branch.name,
+            aliases:paths[index] ? [paths[index].id,paths[index].label.toLocaleLowerCase('ru')] : [], keywords:paths[index]?.keywords}))),
+        questions:question ? [{key:'profession-' + id,prompt:question,choices}] : [],
+      };
+    }
     const sport = sports.find(([, , match]) => match.test(goal));
     if (sport) {
       const [id, name, , technique, exercise, control] = sport;
@@ -559,11 +573,12 @@
 
   function findChoice(choices, value) {
     const normalized = clean(value).toLowerCase();
-    const exact = choices.find(choice => normalized === choice.label.toLowerCase() || normalized === choice.id);
+    const exact = choices.find(choice => normalized === choice.label.toLowerCase() || normalized === choice.id || choice.aliases?.includes(normalized));
     return exact || choices.find(choice => choice.keywords?.test(normalized)) || null;
   }
 
   function scenarioQuestions(profile, focus) {
+    if (profile.questions) return profile.questions;
     if (profile.sportId) {
       const named=sportDialogues[profile.sportId];
       const discipline=profile.title.split(' · ')[1];
@@ -998,9 +1013,36 @@
     };
   }
 
-  function buildPlan({goal, focus = '', level = '', details = {}, timing, catalog = window.Catalog}) {
-    const profile = getProfile(goal);
+  function buildCareerPlan(profile, goal, selected, details, timing) {
+    const {careerId, program} = profile;
+    const branch = program.branches.find(path => path.id === selected?.id) || program.branches[0];
+    const id = 'career-v2-' + careerId;
+    const subjects = [
+      {id:id+'-core',name:'Общее ядро',short:'Ядро',color:colors[0],aliases:[]},
+      {id:id+'-branch-'+branch.id,name:branch.name,short:branch.name,color:colors[1],aliases:[]},
+    ];
+    const question = profile.questions[0];
+    const scenario = question && scenarioChoice(question,details[question.key]);
+    const topics = program.core.map((node,index) => ({
+      id:id+'-core-'+(index+1), subjectId:subjects[0].id, name:node.name, hours:node.hours,
+      description:index===0 ? program.entry : index===program.core.length-1 ? program.assessment : '',
+      careerId, careerSkills:node.skills, prerequisites:index ? [id+'-core-'+index] : [],
+      level:index===0?'Базовый':'Средний',
+    }));
+    topics.push({
+      id:id+'-'+branch.id+(scenario ? '-'+fingerprint(scenario.topic[1]) : ''), subjectId:subjects[1].id, name:branch.name, hours:branch.hours,
+      description:branch.deliverable + (scenario ? ' Условие практики: '+scenario.topic[1] : ''),
+      careerId, careerSkills:[], prerequisites:topics.map(topic=>topic.id), level:'Продвинутый',
+    });
+    const weeklyHours = timing?.weeklyHours || program.weeklyHours;
+    const weeks = timing?.weeks || Math.ceil(topics.reduce((sum,topic)=>sum+topic.hours,0) / weeklyHours);
+    return {goal:clean(goal),name:profile.title+' · '+branch.name,weeklyHours,weeks,subjects,topics};
+  }
+
+  function buildPlan({goal, focus = '', level = '', details = {}, timing, includeProfessions = true, catalog = window.Catalog}) {
+    const profile = getProfile(goal,includeProfessions);
     const selected = findChoice(profile.focus.choices, focus);
+    if (profile.profession) return buildCareerPlan(profile,goal,selected,details,timing);
     const target = selected ? selected.label : shorten(clean(focus), 105);
     const intensity = experience(level);
     const {weeks, weeklyHours} = timingFrom(timing, catalog?.parseGoal(goal) || {});
@@ -1072,7 +1114,7 @@
 
   function newConversation() {
     return {
-      phase:'goal', goal:'', profile:null, answers:{details:{}}, messages:[{role:'assistant', text:greeting}], draft:'',
+      phase:'goal', goal:'', profile:null, includeProfessions:true, careerProgramsVersion:1, answers:{details:{}}, messages:[{role:'assistant', text:greeting}], draft:'',
       availability:{}, timing:null, workload:{}, dayDrafts:{}, editor:null, curriculum:null, preview:null, replan:false,
     };
   }
@@ -1119,7 +1161,10 @@
       const restored = options.getCheckpoint?.();
       if (restored && Array.isArray(restored.messages) && typeof restored.phase === 'string') {
         Object.assign(initial,restored);
-        initial.profile = initial.goal ? getProfile(initial.goal) : null;
+        initial.includeProfessions = restored.includeProfessions ?? (restored.phase === 'goal');
+        if (!restored.careerProgramsVersion && initial.phase !== 'goal' &&
+            ['bank','farm'].includes(window.HodProfessions.find(initial.goal || '')?.id)) initial.includeProfessions = false;
+        initial.profile = initial.goal ? getProfile(initial.goal,initial.includeProfessions) : null;
         if (initial.profile && initial.detailQuestion) {
           initial.detailQuestion = scenarioQuestions(initial.profile,initial.answers.focus).find(q => q.key === initial.detailQuestion.key);
         }
@@ -1135,7 +1180,9 @@
     section.innerHTML = '<header class="gc-header"><span class="gc-emblem">' + icon('sparkles',22) + '</span>' +
       '<div class="gc-heading"><h2 id="goal-chat-title">Ассистент треков</h2><p>Учебная программа и расписание по вашим условиям</p></div>' +
       '<button type="button" class="gc-reset" hidden>Новая цель</button></header>' +
-      '<div class="gc-shortcuts" aria-label="Примеры целей">' + shortcuts.map((sample, index) =>
+      '<div class="gc-shortcuts" aria-label="Примеры целей и каталог">' +
+      '<button type="button" class="gc-pill gc-professions-open" aria-haspopup="dialog">' + icon('library',16) + 'Каталог профессий</button>' +
+      shortcuts.map((sample, index) =>
         '<button type="button" class="gc-pill" data-gc-shortcut="' + index + '">' + icon(sample.icon,15) + escape(sample.label) + '</button>'
       ).join('') + '</div>' +
       '<div class="gc-conversation"><div class="gc-log" role="log" aria-label="Диалог о цели" aria-relevant="additions text"></div><p class="gc-interview-progress" hidden></p><div class="gc-choice-list" aria-label="Варианты ответа" hidden></div><div class="gc-day-picker" hidden></div></div>' +
@@ -1159,6 +1206,11 @@
     scheduleTools.after(recap);
     if (programReview && scheduleHost) scheduleHost.append(calendarHost);
     const interviewProgress = section.querySelector('.gc-interview-progress');
+    window.HodProfessionCatalog.bind(section,{icon,escape,onSelect(goal) {
+      session.draft = '';
+      start(goal);
+      if (section.dataset.studentSelected === 'false') section.querySelector('#student-select')?.focus();
+    }});
     let renderedSession;
     let renderedMessages = 0;
 
@@ -1718,7 +1770,7 @@
     function checkpoint() {
       if (!options.onCheckpoint) return;
       const keys = ['phase','goal','answers','messages','draft','availability','timing','workload','dayDrafts','editor',
-        'replan','admission','detailQuestion','programBuilt','workloadKey','useCurrentProgram','curriculum','preview','previewRevision'];
+        'replan','admission','includeProfessions','careerProgramsVersion','detailQuestion','programBuilt','workloadKey','useCurrentProgram','curriculum','preview','previewRevision'];
       options.onCheckpoint(Object.fromEntries(keys.map(key => [key,session[key]])));
     }
     function paint(moveFocus = false) {
@@ -1865,7 +1917,11 @@
       if (pending) {
         session.phase='load-interview';
         session.workloadKey=pending.key;
-        say('assistant',pending.prompt);
+        const timingHint = session.profile?.profession && pending.key === 'deadline'
+          ? ' Оценка выбранной программы — '+buildCareerPlan(session.profile,session.goal,
+            findChoice(session.profile.focus.choices,session.answers.focus),{},null)
+            .topics.reduce((sum,topic)=>sum+topic.hours,0)+' ч.' : '';
+        say('assistant',pending.prompt+timingHint);
         paint(true);
         return;
       }
@@ -1886,7 +1942,7 @@
           const updated = onAdmissionPreferences?.({...timing,prioritySubject:session.answers.examSubjectId});
           session.curriculum = updated || {...planTrack,...timing};
         } else {
-          session.curriculum = buildPlan({goal:session.goal,...session.answers,timing,catalog});
+          session.curriculum = buildPlan({goal:session.goal,...session.answers,timing,includeProfessions:session.includeProfessions,catalog});
         }
         say('assistant','Условия собраны. Проверьте ответы и соберите программу.');
         if (session.programBuilt) saveConditions();
@@ -1906,7 +1962,7 @@
         if (planner) announceStage('availability');
         return;
       }
-      const plan=buildPlan({goal:session.goal,...session.answers,timing,catalog});
+      const plan=buildPlan({goal:session.goal,...session.answers,timing,includeProfessions:session.includeProfessions,catalog});
       session.curriculum=plan;
       const hours=plan.topics.reduce((sum,topic)=>sum+topic.hours,0).toLocaleString('ru-RU',{maximumFractionDigits:2});
       say('assistant','Подготовил программу «'+plan.name+'» на '+hours+' ч и '+plan.topics.length+' тем.');
@@ -1934,7 +1990,7 @@
         onAdmissionsGoal(value);
         return;
       }
-      session.profile = getProfile(value);
+      session.profile = getProfile(value,session.includeProfessions);
       collect(value);
       advanceCurriculum();
     }

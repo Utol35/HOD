@@ -117,7 +117,8 @@
     ]);
     const topicIds = new Set(topics.map((topic) => topic.id));
     const required = topics.filter(topic => !topic.optional);
-    const chunkSize = Math.max(1, Math.ceil(required.length / 8));
+    const isCareer = required.some(topic => topic.careerId);
+    const chunkSize = isCareer ? 1 : Math.max(1, Math.ceil(required.length / 8));
     const groups = new Map([...subjectMap.keys()].map((id) => [id, []]));
     required.forEach((topic) => {
       if (!groups.has(topic.subjectId)) groups.set(topic.subjectId, []);
@@ -135,6 +136,16 @@
         }
         core.push(node);
         previous = node;
+      }
+    }
+    if (isCareer) {
+      const coreByTopic = new Map(core.flatMap(node => node.topicIds.map(id => [id,node])));
+      for (const node of core) {
+        if (node.status === 'completed' || !node.topics[0].careerId) continue;
+        const pending = list(node.topics[0].prerequisites).map(id=>coreByTopic.get(id))
+          .filter(dependency=>dependency && dependency.status!=='completed');
+        node.prerequisiteId = pending[0]?.id || null;
+        node.status = pending.length ? 'locked' : 'current';
       }
     }
     const current = core.find((node) => node.status === 'current');
@@ -204,6 +215,21 @@
       '</span>' + name + '</li>').join('') + '</ul>';
   }
 
+  function careerRoutes(view) {
+    const data = window.HodCareerData;
+    const role = view.core.find(node=>node.topics[0].careerId)?.topics[0].careerId;
+    const program = data?.programs[role];
+    if (!program) return '';
+    const chosen = new Set(view.core.map(node=>node.topics[0].name));
+    const alternatives = program.branches.filter(branch=>!chosen.has(branch.name));
+    const transitions = data.transitions.filter(transition=>transition.from===role);
+    return '<details class="hst-career-routes"><summary>Другие специализации и переходы</summary><p>'+
+      escape(program.dependencies)+'</p><ul>'+alternatives.map(branch=>'<li><strong>'+escape(branch.name)+
+      ' · '+branch.hours+' ч</strong><br>'+escape(branch.deliverable)+'</li>').join('')+
+      transitions.map(transition=>'<li><strong>'+escape(transition.label)+' · '+transition.hours+' ч</strong><br>'+
+      escape(transition.skills)+'<br>'+escape(transition.deliverable)+'</li>').join('')+'</ul></details>';
+  }
+
   function mapPanel(view, selected, title, goal) {
     if (!view.total) {
       return '<div class="hst-map hst-map-empty"><div class="hst-map-title">' + icon('branch', 20) +
@@ -216,7 +242,7 @@
       (view.total === 1 ? ' навыка' : ' навыков') + '</span><div class="hst-map-meter" role="progressbar" aria-label="Освоенные навыки" aria-valuemin="0" aria-valuemax="' +
       view.total + '" aria-valuenow="' + view.completed + '"><i style="--hst-progress:' + progress + '%"></i></div></div></header>' +
       '<div class="hst-map-scroll" tabindex="0" aria-label="Поле карты навыков">' + routeMarkup(view, selected, goal) +
-      '</div>' + legend() + '</section>';
+      '</div>' + legend() + careerRoutes(view) + '</section>';
   }
 
   function topicContent(node) {
@@ -265,6 +291,13 @@
         extra += '<button type="button" class="hst-button hst-choose" data-hst-choose>' + icon('flag') +
           'Выбрать следующим</button><p class="hst-action-status" aria-live="polite"></p>';
       }
+    }
+    const careerTopic = node.topics[0];
+    if (careerTopic?.careerId) {
+      const skills = list(careerTopic.careerSkills).map(id=>window.HodCareerData?.sharedSkills[id]).filter(Boolean);
+      if (careerTopic.description) extra += '<p class="hst-context">'+escape(careerTopic.description)+'</p>';
+      if (skills.length) extra += '<details class="hst-career-routes"><summary>Общие навыки и критерии зачёта</summary><ul>'+
+        skills.map(skill=>'<li><strong>'+escape(skill.name)+'</strong><br>'+escape(skill.assessment)+'</li>').join('')+'</ul></details>';
     }
     return '<section class="hst-detail hst-detail-' + node.status + '"><span class="hst-detail-kicker">' +
       icon(glyphs[node.status], 14) + names[node.status] + '</span><h3>' + escape(node.title) + '</h3><p class="hst-subject-name">' +
