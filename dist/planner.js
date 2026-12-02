@@ -257,6 +257,49 @@
       || (loadPlanId === 'taper' && weeks > 1 && week === weeks - 1);
   }
 
+  function remainingLessonMinutes({topics, completedTopicIds = [], existingSessions = [], replan}) {
+    const history = replan ? existingSessions.filter(session => session.status === 'completed') : [];
+    const work = topicQueues(topics, new Set(completedTopicIds), history);
+    if (replan) {
+      const catchUp = existingSessions.filter(session => session.reserveSlotId && session.reservePurpose === 'catch_up' &&
+        ['planned','scheduled','booked'].includes(session.status));
+      creditSessions(new Map(work.map(topic => [topic.id,topic])), catchUp);
+    }
+    return work.reduce((sum, topic) => sum + topic.remaining, 0);
+  }
+
+  function availableLessonMinutes({availability: input, weeks, loadPlanId, busySessions = [], now = new Date()}) {
+    const today = moscowDate(now);
+    const availability = normalizeAvailability(input, today);
+    const lastDay = addDays(availability.startDate, weeks * 7 - 1);
+    const end = availability.endDate && availability.endDate < lastDay ? availability.endDate : lastDay;
+    const lowerBound = Math.ceil(now.getTime() / 60000) * 60000;
+    const first = today > availability.startDate ? today : availability.startDate;
+    const primary = availability.windows.filter(window => window.kind !== 'reserve');
+    const busy = mergeIntervals(busySessions.map(toInterval).filter(Boolean));
+    const usedByWeek = new Map();
+    let total = 0;
+
+    for (let date = first; date <= end; date = addDays(date, 1)) {
+      const week = Math.floor(dateDifference(availability.startDate, date) / 7);
+      if (isProtectedDate(availability, date, week, weeks, loadPlanId)) continue;
+      const obstacles = mergeIntervals([...busy, ...dailyIntervals(date, availability.reserveWindows)]);
+      const free = freeIntervals(dailyIntervals(date, primary), obstacles, lowerBound);
+      const count = free.reduce((sum, window) => sum + Math.floor((window.end - window.start) / 60000 / availability.duration), 0);
+      const used = usedByWeek.get(week) || 0;
+      const available = Math.min(count, availability.maxSessionsPerDay || Infinity, (availability.maxSessionsPerWeek || Infinity) - used);
+      usedByWeek.set(week, used + available);
+      total += available * availability.duration;
+    }
+    return total;
+  }
+
+  function balanceLabel(available, target) {
+    const difference = available - target;
+    return difference < 0 ? 'Не распределено ' + durationLabel(-difference)
+      : difference > 0 ? 'Сверх плана ' + durationLabel(difference) : 'Распределено полностью';
+  }
+
   function reserveCapacity(availability, firstDate, dateCount, dateOffset, weeks, loadPlanId, lowerBound, busy, kept) {
     const slots = new Map();
     const size = availability.duration * 60000;
@@ -720,12 +763,22 @@
         '</section>';
     }
 
-    function previewMarkup() {
+    function previewMarkup(days, sessionsByDay) {
       const planned = plan.sessions.filter(session => formatSessionStatus(session) === 'planned');
-      const rows = [[planned.length,'Запланировано занятий'],[durationLabel(sumMinutes(planned)),'В календаре'],
-        [durationLabel(plan.unscheduledMinutes),'Осталось распределить']];
+      const rows = [
+        [durationLabel(plan.remainingMinutes), 'Нужно по программе'],
+        [durationLabel(plan.scheduledMinutes), 'Распределено по программе'],
+        [durationLabel(sumMinutes(planned)), 'Забронировано в календаре'],
+      ];
+      const weekMinutes = sumMinutes(days.flatMap(date => sessionsByDay.get(date) || [])
+        .filter(session => formatSessionStatus(session) !== 'missed'));
+      const weeklyTarget = Math.round(plan.weeklyHours * 60);
       return '<div class="tp-stats">' + rows.map(([value,label]) =>
-        '<div class="tp-stat"><strong>' + escape(value) + '</strong><span>' + label + '</span></div>').join('') + '</div>';
+        '<div class="tp-stat"><strong>' + escape(value) + '</strong><span>' + label + '</span></div>').join('') + '</div>' +
+        '<div class="tp-load-balance"><span><b>Весь трек</b> · ' +
+        escape(balanceLabel(plan.scheduledMinutes, plan.remainingMinutes)) + '</span>' +
+        (layout === 'week' ? '<span><b>Выбранная неделя</b> · ' + escape(durationLabel(weekMinutes) + ' из ' +
+          durationLabel(weeklyTarget) + ' · ' + balanceLabel(weekMinutes, weeklyTarget)) + '</span>' : '') + '</div>';
     }
 
     function editMarkup(session) {
@@ -884,7 +937,7 @@
         (!monitor && options.launchSummary ? '<div class="launch-summary"><strong>' + escape(options.launchSummary.student || '') +
           '</strong><p>' + escape(options.launchSummary.goal || plan.name) + '</p><small>Тем в расписании — ' +
           options.launchSummary.topics + ' · занятий — ' + plan.sessions.length + '</small></div>' : '') +
-        (monitor ? '<div class="tp-monitor-summary">' + progressMarkup() + nextMarkup() + '</div>' : previewMarkup()) +
+        (monitor ? '<div class="tp-monitor-summary">' + progressMarkup() + nextMarkup() + '</div>' : previewMarkup(days,sessionsByDay)) +
         reserveSummary() +
         '<div class="tp-toolbar"><div class="tp-view-toggle" aria-label="Масштаб расписания">' +
         '<button type="button" class="tp-small" data-tp-action="view-week" aria-pressed="' + (layout === 'week') + '">Неделя</button>' +
@@ -897,6 +950,7 @@
           '</button><div><strong tabindex="-1" data-tp-week-heading>' + escape(datesLabel(selectedWeek,days[6])) +
           '</strong><span>Неделя ' + position + ' из ' + totalWeeks + '</span></div><button type="button" data-tp-action="next" class="tp-small" aria-label="Следующая неделя"' +
           (selectedWeek >= last ? ' disabled' : '') + '>' + (icon('chevron-right',18) || '<span aria-hidden="true">›</span>') + '</button></div>' +
+          '<div data-tp-occupancy></div>' +
           dayPicker(days,sessionsByDay,reserveByDay) +
           ((monitor || selectedDay) ? '<div class="tp-filter-bar">' +
             (monitor ? '<div class="tp-filters" aria-label="Статусы занятий">' + activeFilters.map(([key,label]) =>
@@ -912,6 +966,12 @@
           '<button type="button" data-tp-action="apply" class="tp-small tp-primary"' +
           (applying || editing || (options.launch && plan.unscheduledMinutes > 0) || (!plan.sessions.some(item => formatSessionStatus(item) === 'planned') && !plan.reserveSlots.length) ? ' disabled' : '') + '>' +
           icon('check',16) + (applying ? 'Сохраняем…' : confirmationText) + '</button></div>' : '');
+      const occupancy = section.querySelector('[data-tp-occupancy]');
+      if (occupancy) {
+        const chart = window.TrackCharts?.renderOccupancy(plan,days,sessionsByDay,reserveByDay,escape);
+        if (chart) occupancy.replaceWith(chart);
+        else occupancy.remove();
+      }
     }
 
     function setFeedback(text,error = false) {
@@ -1110,5 +1170,5 @@
     return section;
   }
 
-  window.TrackPlanner = {build,render,useReserve,normalizeAvailability,moscowDate,reviewedBudget,programCapacity};
+  window.TrackPlanner = {build,render,useReserve,normalizeAvailability,moscowDate,reviewedBudget,programCapacity,availableLessonMinutes,remainingLessonMinutes,balanceLabel,durationLabel};
 })();

@@ -549,3 +549,15 @@
 @media (prefers-reduced-motion: reduce) {
   .hst-node { transition: none; }
 }
+
+.hst-career-routes {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--hod-border, #e3d9ee);
+  border-radius: 9px;
+  color: var(--hod-muted, #615570);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+.hst-career-routes summary { cursor: pointer; color: var(--hod-ink, #261d38); font-weight: 750; }
+.hst-career-routes li + li { margin-top: 6px; }

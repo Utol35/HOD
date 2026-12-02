@@ -112,6 +112,8 @@ function trackProgress(state, track, reportRows, extraTopicIds = []) {
     id: topic.id, subjectId: topic.subjectId, name: topic.name,
     description: typeof topic.description === 'string' ? topic.description : '',
     hours: topic.hours, level: typeof topic.level === 'string' ? topic.level : '', completed: done.has(topic.id),
+    ...(isKey(topic.careerId) ? {careerId:topic.careerId, careerSkills:onlyKeys(topic.careerSkills),
+      prerequisites:onlyKeys(topic.prerequisites)} : {}),
     ...(topic.optional === true || !included.has(topic.id) ? {optional:true} : {}),
   }));
   const mandatory = topics.filter(topic => !topic.optional);
