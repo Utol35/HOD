@@ -98,6 +98,18 @@
 
 .tp-stat span { font-weight: 650; }
 
+.tp-load-balance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #f6f0fc;
+  color: #50336f;
+  font-size: 13px;
+}
+
+
 .tp-progress-card-head {
   justify-content: space-between;
   gap: 10px;

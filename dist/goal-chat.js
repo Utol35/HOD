@@ -960,7 +960,7 @@
     return {weeks,weeklyHours:workload.weeklyHours || 4};
   }
 
-  function weekAvailability(workload, availability, editor) {
+  function weekAvailability(workload, availability, editor, allowEmpty = false) {
     const blocked = new Set([...(workload.busyDays || []),...(workload.rest?.days || [])]);
     const duration = workload.duration || editor.duration || 60;
     const windows = [];
@@ -973,7 +973,7 @@
       }
       windows.push({days:[slot.day],startTime:slot.startTime,endTime:slot.endTime,kind:slot.kind});
     }
-    if (!windows.length) return {error:'Выберите хотя бы одно окно на неделе.'};
+    if (!windows.length && !allowEmpty) return {error:'Выберите хотя бы одно окно на неделе.'};
     const dateParts = /^\d{4}-\d{2}-\d{2}$/u.test(editor.startDate) ? editor.startDate.split('-').map(Number) : [];
     if (calendarDate(...dateParts)!==editor.startDate) return {error:'Укажите корректную дату начала.'};
     if (!['self','online','offline'].includes(editor.format)) return {error:'Выберите формат занятий.'};
@@ -988,7 +988,7 @@
     protectedRestDates.forEach(date=>excludedDates.add(date));
     return {
       ...availability,startDate:editor.startDate,endDate,timezone:'Europe/Moscow',
-      days:[...new Set(windows.map(window=>window.days[0]))], startTime:windows[0].startTime, duration,
+      days:[...new Set(windows.map(window=>window.days[0]))], startTime:windows[0]?.startTime, duration,
       fixedDuration:true, format:editor.format,
       // Older plans stored one lesson per day even when the user never chose a limit.
       maxSessionsPerDay:availability.dayLimitConfirmed || availability.maxSessionsPerDay > 1 ? availability.maxSessionsPerDay : null,
@@ -1434,8 +1434,8 @@
       const existing = session.availability;
       const saved = activeAgenda()?.availability;
       const ready = existing.windows || existing.reserveWindows
-        ? [...(existing.windows || []),...(existing.reserveWindows || [])]
-        : [...(saved?.windows || []),...(saved?.reserveWindows || [])];
+        ? [...(existing.windows || []),...(existing.reserveWindows || []).map(window=>({...window,kind:'reserve'}))]
+        : [...(saved?.windows || []),...(saved?.reserveWindows || []).map(window=>({...window,kind:'reserve'}))];
       const keys = new Set();
       const slots = [];
       const blocked = new Set([...(session.workload.busyDays || []),...(session.workload.rest?.days || [])]);
@@ -1446,7 +1446,7 @@
           const identity = [day,kind,window.startTime,window.endTime].join(':');
           if (keys.has(identity)) continue;
           keys.add(identity);
-          slots.push({id:slots.length + 1,day,kind,startTime:window.startTime,endTime:window.endTime==='24:00'?'23:59':window.endTime});
+          slots.push({id:slots.length + 1,day,kind,startTime:window.startTime,endTime:window.endTime});
         }
       }
       const today = moscowDate();
@@ -1461,61 +1461,134 @@
 
     function renderWindowEditor() {
       const editor = ensureEditor();
-      const mandatoryCount = editor.slots.filter(slot=>slot.kind==='required').length;
-      const reserveCount = editor.slots.filter(slot=>slot.kind==='reserve').length;
       const workload = session.workload;
+      const duration = workload.duration || editor.duration;
       const busyDays = new Set(workload.busyDays || []);
       const restDays = new Set(workload.rest?.days || []);
-      const duration = workload.duration || editor.duration;
-      const preferredReserve = workload.reserveCount ?? 0;
+      const reason = day => busyDays.has(day) ? 'Занят' : restDays.has(day) ? 'Отдых' : '';
+      const weekTarget = Math.round((workload.weeklyHours || planTrack?.weeklyHours || 4) * 60);
+      const kind = editor.kind || 'required';
+      const step = editor.step || 60;
+      const hours = editor.allHours ? [0, 1440] : [420, 1440];
       const grid = document.createElement('form');
       grid.className = 'gc-week';
       grid.dataset.gcStage='availability';
       grid.noValidate = true;
       grid.setAttribute('aria-labelledby','gc-week-title');
-      grid.innerHTML = '<header class="gc-week-head"><div><h3 id="gc-week-title">Окна на неделе</h3>' +
-        '<p>Основные окна повторяются каждую неделю. Резерв включается вручную после проверки расписания.</p></div>' +
-        '<button type="button" class="gc-schedule-start" data-edit-workload>Уточнить нагрузку</button></header>' +
-        '<div class="gc-week-fields"><label>Дата начала<input name="startDate" type="date" min="' + moscowDate() +
-        '" value="' + escape(editor.startDate) + '" required></label><label>Формат<select name="format">' +
+
+      const coveringSlot = (day,start,length) => editor.slots.find(slot => slot.day === day &&
+        minutes(slot.startTime) < start + length && minutes(slot.endTime) > start);
+
+      function balanceCard(title, label, selected, target) {
+        const state = selected < target ? 'short' : selected > target ? 'extra' : 'ready';
+        return '<div class="gc-balance-card" data-balance="'+state+'"><h4>'+title+'</h4><p>'+label+
+          ' <strong>'+planner.durationLabel(selected)+'</strong> из <strong>'+planner.durationLabel(target)+'</strong></p>'+
+          '<b>'+planner.balanceLabel(selected,target)+'</b></div>';
+      }
+
+      function refreshBalance() {
+        const availability = weekAvailability(workload,session.availability,editor,true);
+        const target = grid.querySelector('[data-gc-balance]');
+        if (availability.error) {
+          target.textContent = availability.error;
+          return;
+        }
+        const history = activeAgenda()?.sessions || [];
+        const kept = session.replan ? history.filter(item => item.status === 'completed' ||
+          item.reserveSlotId && ['planned','scheduled','booked'].includes(item.status)) : [];
+        const busy = [...((typeof busySessions === 'function' ? busySessions() : busySessions) || []), ...kept];
+        const topics = (programReview ? planTrack?.topics?.filter(topic=>!topic.optional) : planTrack?.topics) || [];
+        const remaining = planner.remainingLessonMinutes({topics, completedTopicIds:planTrack?.completedTopicIds,
+          existingSessions:history, replan:session.replan});
+        const selected = availability.windows.reduce((totals,slot) => {
+          totals[slot.kind] += Math.floor((minutes(slot.endTime) - minutes(slot.startTime)) / duration) * duration;
+          return totals;
+        }, {required:0,reserve:0});
+        const capacity = planner.availableLessonMinutes({availability, weeks:planTrack?.weeks || 8, busySessions:busy,
+          loadPlanId:planTrack?.loadPlan?.id || planTrack?.loadPlanId});
+        target.innerHTML = balanceCard('Типовая неделя','Основные окна',selected.required,weekTarget) +
+          balanceCard('Весь трек','Доступно по датам',capacity,remaining);
+        grid.querySelector('[data-gc-reserve-total]').textContent = 'Резерв: '+planner.durationLabel(selected.reserve)+
+          ' в неделю. В баланс основных часов не входит.';
+      }
+
+      const rows = Array.from({length:(hours[1]-hours[0])/step},(_,index) => {
+        const start = hours[0] + index * step;
+        const time = timeLabel(start);
+        return '<tr><th scope="row">'+time+'</th>'+fullDays.map((day,index) => {
+          const weekday = index+1;
+          const slot = coveringSlot(weekday,start,1);
+          const startsHere = slot && minutes(slot.startTime) === start;
+          const blocked = reason(weekday) || (!startsHere &&
+            (start + duration > 1440 ? 'После полуночи' : coveringSlot(weekday,start,duration) ? 'Пересекается с окном' : ''));
+          const state = slot?.kind || 'free';
+          const range = slot ? slot.startTime+'–'+slot.endTime : time+'–'+timeLabel(start+duration);
+          const label = day+', '+range+(slot ? ', '+(state==='reserve'?'резервное окно':'основное окно') : '') +
+            (blocked ? ', '+blocked : '');
+          return '<td><button type="button" class="gc-hour-cell" data-day="'+weekday+'" data-start="'+start+'" data-kind="'+state+
+            '" aria-label="'+escape(label)+'" title="'+escape(label)+'" aria-pressed="'+Boolean(startsHere)+'"'+
+            (blocked?' disabled':'')+'>'+(slot ? (state==='reserve'?'Р':'✓') : reason(weekday)?'—':'')+'</button></td>';
+        }).join('')+'</tr>';
+      }).join('');
+      const sortedSlots = [...editor.slots].sort((a,b)=>a.day-b.day || minutes(a.startTime)-minutes(b.startTime));
+      grid.innerHTML = '<header class="gc-week-head"><div><h3 id="gc-week-title">Недельное расписание</h3>'+
+        '<p>Выберите время начала занятия в сетке. Основные окна повторяются каждую неделю.</p></div>'+
+        '<button type="button" class="gc-schedule-start" data-edit-workload>Уточнить нагрузку</button></header>'+
+        '<div class="gc-week-fields"><label>Дата начала<input name="startDate" type="date" min="'+moscowDate()+
+        '" value="'+escape(editor.startDate)+'" required></label><label>Формат<select name="format">'+
         [['self','Самостоятельно'],['online','Онлайн'],['offline','Очно']].map(([key,label])=>
-          '<option value="'+key+'"'+(editor.format===key?' selected':'')+'>'+label+'</option>'
-        ).join('') + '</select></label></div>' +
-        '<div class="gc-week-summary"><span>Нагрузка <b>' + Number(workload.weeklyHours || planTrack?.weeklyHours || 4).toLocaleString('ru-RU') +
-        ' ч в неделю</b></span><span>Занятие <b>' + duration + ' мин</b></span><span>Основных окон <b>' + mandatoryCount +
-        '</b></span><span>Резерв <b>' + reserveCount + '</b>' + (preferredReserve ? ' · ориентир ' + preferredReserve : '') + '</span></div>' +
-        '<div class="gc-week-grid">' + fullDays.map((day,index) => {
-          const weekday = index + 1;
-          const reason = busyDays.has(weekday) ? 'Занят' : restDays.has(weekday) ? 'Отдых' : '';
-          const items = editor.slots.filter(slot=>slot.day===weekday).map(slot => {
-            const label = slot.kind==='reserve' ? 'Резервное' : 'Основное';
-            return '<div class="gc-slot' + (slot.kind==='reserve'?' is-reserve':'') + '" data-slot-id="'+slot.id+'">' +
-              '<div class="gc-slot-head"><b class="gc-slot-kind">' + label + '</b><button type="button" class="gc-slot-remove" data-remove-slot="' + slot.id +
-              '" aria-label="Удалить окно, ' + day + '">' + icon('x',14) + '</button></div><div class="gc-slot-times">' +
-              '<label><span class="sr-only">Начало, ' + day + '</span><input type="time" data-week-time="startTime" value="' + escape(slot.startTime) + '"></label>' +
-              '<label><span class="sr-only">Конец, ' + day + '</span><input type="time" data-week-time="endTime" value="' + escape(slot.endTime) + '"></label>' +
-              '</div></div>';
-          }).join('');
-          return '<article class="gc-week-day'+(reason?' is-blocked':'')+'"><h4 class="gc-day-name">'+day+'</h4>' +
-            (reason ? '<p class="gc-day-note">'+reason+'</p>' : '<div class="gc-day-slots">'+items+'</div><div class="gc-week-actions">' +
-              '<button type="button" class="gc-add-slot" data-add-slot="required" data-weekday="'+weekday+'" aria-label="Основное окно, '+day+'">+ Основное</button>' +
-              '<button type="button" class="gc-add-slot is-reserve" data-add-slot="reserve" data-weekday="'+weekday+'" aria-label="Резервное окно, '+day+'">+ Резерв</button></div>') +
-            '</article>';
-        }).join('') + '</div>' +
-        (workload.rest?.before ? '<p class="gc-week-hint">Последние ' + workload.rest.before + ' дн. перед сроком оставлены для отдыха.</p>' : '') +
-        '<div class="gc-week-footer"><p class="gc-week-error" role="status">' + escape(editor.error) + '</p>' +
-        '<button type="submit" class="gc-build-calendar">' + icon('calendar-days',17) + 'Проверить расписание</button></div>';
-      grid.addEventListener('input',event => {
+          '<option value="'+key+'"'+(editor.format===key?' selected':'')+'>'+label+'</option>').join('')+'</select></label></div>'+
+        '<div class="gc-balance" data-gc-balance role="status" aria-live="polite"></div>'+
+        '<p class="gc-week-hint" data-gc-reserve-total></p>'+
+        '<div class="gc-grid-tools"><div role="group" aria-label="Тип окна">'+
+        '<button type="button" data-slot-kind="required" aria-pressed="'+(kind==='required')+'">Основное</button>'+
+        '<button type="button" data-slot-kind="reserve" aria-pressed="'+(kind==='reserve')+'">Резерв</button></div>'+
+        '<label><input type="checkbox" name="halfHours" '+(step===30?'checked':'')+'> Шаг 30 мин</label>'+
+        '<label><input type="checkbox" name="allHours" '+(editor.allHours?'checked':'')+'> Весь день</label>'+
+        '<span>'+duration+' мин за занятие · МСК</span></div>'+
+        '<div class="gc-hour-scroll" tabindex="0" aria-label="Недельная сетка времени"><table class="gc-hour-table">'+
+        '<thead><tr><th scope="col">МСК</th>'+fullDays.map((day,index) =>
+          '<th scope="col" aria-label="'+day+'">'+dayLabels[index]+(reason(index+1)?'<small>'+reason(index+1)+'</small>':'')+'</th>'
+        ).join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>'+
+        '<details class="gc-selected-slots"'+(editor.listOpen?' open':'')+'><summary>Выбранные окна · '+sortedSlots.length+
+        ' · точное время</summary><ul>'+sortedSlots.map(slot=>'<li><span>'+dayLabels[slot.day-1]+' · '+escape(slot.startTime)+
+          '–'+escape(slot.endTime)+(slot.kind==='reserve'?' · резерв':'')+'</span><button type="button" data-remove-slot="'+slot.id+
+          '" aria-label="Убрать '+fullDays[slot.day-1]+', '+escape(slot.startTime)+'">Убрать</button></li>').join('')+'</ul>'+
+        '<div class="gc-custom-slot"><label>День<select name="customDay">'+fullDays.map((day,index)=>
+          '<option value="'+(index+1)+'"'+(reason(index+1)?' disabled':'')+'>'+day+'</option>').join('')+
+        '</select></label><label>Начало<input type="time" name="customStart" value="18:00"></label>'+
+        '<label>Конец<input type="time" name="customEnd" value="'+timeLabel(1080+duration)+'"></label>'+
+        '<button type="button" data-add-custom>Добавить '+(kind==='reserve'?'резервное':'основное')+' окно</button></div></details>'+
+        (workload.rest?.before ? '<p class="gc-week-hint">Предусмотрено дней отдыха перед сроком: '+workload.rest.before+'.</p>' : '')+
+        '<div class="gc-week-footer"><p class="gc-week-error" role="status">'+escape(editor.error)+'</p>'+
+        '<button type="submit" class="gc-build-calendar">'+icon('calendar-days',17)+'Проверить расписание</button></div>';
+
+      grid.addEventListener('change',event => {
         const target = event.target;
-        if (['startDate','format'].includes(target.name)) editor[target.name]=target.value;
-        if (target.dataset.weekTime) {
-          const slot = editor.slots.find(item=>item.id===Number(target.closest('[data-slot-id]')?.dataset.slotId));
-          if (slot) slot[target.dataset.weekTime]=target.value;
+        if (target.name === 'startDate' || target.name === 'format') {
+          editor[target.name] = target.value;
+          refreshBalance();
+          checkpoint();
+        }
+        if (target.name === 'halfHours' || target.name === 'allHours') {
+          if (target.name === 'halfHours') editor.step = target.checked ? 30 : 60;
+          else editor.allHours = target.checked;
+          redraw('[name="'+target.name+'"]');
         }
       });
-      grid.addEventListener('change',event => {
-        if (event.target.name==='format') editor.format=event.target.value;
-      });
+
+      function redraw(focusSelector) {
+        editor.listOpen = grid.querySelector('.gc-selected-slots')?.open || false;
+        const scroll = grid.querySelector('.gc-hour-scroll');
+        const position = [scroll.scrollTop,scroll.scrollLeft];
+        editor.error = '';
+        checkpoint();
+        paintCalendar();
+        const next = calendarHost.querySelector('.gc-hour-scroll');
+        next?.scrollTo(position[1],position[0]);
+        calendarHost.querySelector(focusSelector)?.focus({preventScroll:true});
+      }
+
       grid.addEventListener('click',event => {
         if (event.target.closest('[data-edit-workload]')) {
           session.workload={};
@@ -1524,31 +1597,47 @@
           advanceWorkload();
           return;
         }
-        const add = event.target.closest('[data-add-slot]');
+        const mode = event.target.closest('[data-slot-kind]');
         const remove = event.target.closest('[data-remove-slot]');
-        if (!add && !remove) return;
-        if (add) {
-          const day=Number(add.dataset.weekday);
-          if (editor.slots.filter(slot=>slot.day===day).length>=6) {
-            editor.error='Для одного дня доступно до шести окон.';
-            paintCalendar();
+        const cell = event.target.closest('[data-start]');
+        const custom = event.target.closest('[data-add-custom]');
+        if (mode) {
+          editor.kind = mode.dataset.slotKind;
+          redraw('[data-slot-kind="'+editor.kind+'"]');
+        } else if (remove) {
+          editor.slots = editor.slots.filter(slot=>slot.id!==Number(remove.dataset.removeSlot));
+          redraw('.gc-selected-slots summary, [data-slot-kind][aria-pressed="true"]');
+        } else if (custom) {
+          const fields = grid.elements;
+          const day = Number(fields.customDay.value);
+          const startTime = fields.customStart.value;
+          const endTime = fields.customEnd.value;
+          const start = minutes(startTime);
+          const length = minutes(endTime) - start;
+          if (!day || reason(day) || !startTime || !endTime || length < duration || coveringSlot(day,start,length)) {
+            editor.error = 'Выберите доступный день и время без пересечений. Окно должно вмещать занятие целиком.';
+            grid.querySelector('.gc-week-error').textContent = editor.error;
             return;
           }
-          const latest = editor.slots.filter(slot=>slot.day===day && slot.endTime).map(slot=>minutes(slot.endTime)).sort((a,b)=>b-a)[0];
-          const first = latest != null && latest+duration<=1439 ? latest : Math.min(18*60,1439-duration);
-          editor.slots.push({id:editor.nextId++,day,kind:add.dataset.addSlot,startTime:timeLabel(first),endTime:timeLabel(first+duration)});
+          editor.slots.push({id:editor.nextId++,day,kind,startTime,endTime});
+          redraw('.gc-selected-slots summary');
+        } else if (cell && !cell.disabled) {
+          const day = Number(cell.dataset.day);
+          const start = Number(cell.dataset.start);
+          const existing = editor.slots.find(slot=>slot.day===day && minutes(slot.startTime)===start);
+          if (existing?.kind===kind) editor.slots=editor.slots.filter(slot=>slot!==existing);
+          else if (existing) existing.kind=kind;
+          else editor.slots.push({id:editor.nextId++,day,kind,startTime:timeLabel(start),endTime:timeLabel(start+duration)});
+          redraw('[data-day="'+day+'"][data-start="'+start+'"]');
         }
-        if (remove) editor.slots=editor.slots.filter(slot=>slot.id!==Number(remove.dataset.removeSlot));
-        editor.error='';
-        paintCalendar();
-        if (add) calendarHost.querySelector('[data-slot-id="'+(editor.nextId-1)+'"] input')?.focus();
       });
+
       grid.addEventListener('submit',event => {
         event.preventDefault();
         const available = weekAvailability(workload,session.availability,editor);
         if (available.error) {
           editor.error=available.error;
-          paintCalendar();
+          grid.querySelector('.gc-week-error').textContent=available.error;
           return;
         }
         session.availability=available;
@@ -1556,12 +1645,12 @@
         if (propose(available)) {
           paint();
           announceStage('review');
-        }
-        else {
+        } else {
           editor.error='Сначала завершите подбор программы подготовки.';
-          paintCalendar();
+          grid.querySelector('.gc-week-error').textContent=editor.error;
         }
       });
+      refreshBalance();
       return grid;
     }
 
