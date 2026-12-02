@@ -256,6 +256,121 @@
     }, { passive: true })
   }
 
+  function renderOccupancy(plan, days, sessionsByDay, reserveByDay, escape) {
+    const topicById = new Map((plan.inputs?.topics || []).map(topic => [topic.id, topic.name]))
+    const hues = [264, 202, 166, 323, 233, 146, 348, 188, 290, 219, 172, 308]
+    const lightness = [51, 43, 60]
+    const colors = new Map()
+    const dayFormat = new Intl.DateTimeFormat('ru-RU', {weekday:'short',day:'numeric',month:'short',timeZone:'UTC'})
+    const timeFormat = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Moscow'})
+    const statuses = new Set(['planned','scheduled','booked','completed'])
+
+    function topicColor(key) {
+      if (!colors.has(key)) {
+        const index = colors.size
+        const hue = hues[index % hues.length]
+        const shade = lightness[Math.floor(index / hues.length) % lightness.length]
+        colors.set(key, 'hsl(' + hue + ' 54% ' + shade + '%)')
+      }
+      return colors.get(key)
+    }
+
+    function lessonParts(lesson, duration) {
+      const ids = lesson.topicIds || []
+      const known = ids.filter(id => topicById.has(id))
+      const label = lesson.title || 'Занятие'
+      if (known.length < 2 || known.length !== ids.length ||
+          !known.every(id => Number(lesson.topicMinutes?.[id]) > 0)) {
+        return [{key:ids[0] || label, title:known.length === 1 ? topicById.get(known[0]) : label, minutes:duration}]
+      }
+      let remaining = duration
+      return known.flatMap((id, index) => {
+        const amount = index === known.length - 1 ? remaining : Math.min(remaining,Number(lesson.topicMinutes[id]))
+        remaining -= amount
+        return amount ? [{key:id,title:topicById.get(id),minutes:amount}] : []
+      })
+    }
+
+    for (const id of topicById.keys()) topicColor(id)
+    for (const lesson of plan.sessions || []) {
+      if (statuses.has(lesson.status)) {
+        for (const part of lessonParts(lesson,Number(lesson.duration) || 0)) topicColor(part.key)
+      }
+    }
+
+    const rows = days.map(date => {
+      const lessons = (sessionsByDay.get(date) || []).filter(lesson => statuses.has(lesson.status))
+      const reserves = (reserveByDay.get(date) || []).filter(slot => slot.status === 'available')
+      const items = [...lessons.map(lesson => ({lesson,reserve:false})),...reserves.map(lesson => ({lesson,reserve:true}))]
+        .sort((a,b) => Date.parse(a.lesson.startAt) - Date.parse(b.lesson.startAt))
+      const dateLabel = dayFormat.format(new Date(date + 'T00:00:00Z'))
+      const segments = items.flatMap(({lesson,reserve}) => {
+        const start = Date.parse(lesson.startAt)
+        const duration = Number(lesson.duration)
+        if (!Number.isFinite(start) || !Number.isFinite(duration) || duration <= 0) return []
+        const when = dateLabel + ', ' + timeFormat.format(start) + '–' + timeFormat.format(start + duration * 60000) + ' МСК'
+        const parts = reserve ? [{title:'Резерв',minutes:duration}] : lessonParts(lesson,duration)
+        return parts.map(part => ({...part,when,reserve}))
+      })
+      return {dateLabel,segments,total:segments.reduce((sum,part) => sum + part.minutes,0)}
+    })
+    if (!rows.some(row => row.total)) return null
+
+    const scale = tickSize(Math.max(...rows.map(row => row.total)) / 60) * 4
+    const root = document.createElement('section')
+    const titleId = 'time-occupancy-' + ++nextChartId
+    root.className = 'tc-occupancy'
+    root.setAttribute('aria-labelledby', titleId)
+    root.innerHTML = '<header><h3 id="' + titleId + '">Занятость по дням</h3>' +
+      '<span class="tc-occupancy-key"><i aria-hidden="true"></i>Резерв</span></header>' +
+      '<div class="tc-occupancy-figure"><div class="tc-occupancy-ticks" aria-hidden="true">' +
+      [1,.75,.5,.25,0].map(fraction => '<span>' + number(scale * fraction) + ' ч</span>').join('') +
+      '</div><div class="tc-occupancy-columns">' + rows.map(row =>
+        '<div class="tc-occupancy-day"><div class="tc-occupancy-plot"><div class="tc-occupancy-bar">' +
+        row.segments.map(part => '<button type="button" class="tc-occupancy-segment' + (part.reserve ? ' is-reserve' : '') +
+          '" tabindex="-1" style="--part-height:' + (part.minutes / 60 / scale * 100) + '%;' +
+          (part.reserve ? '' : '--part-color:' + topicColor(part.key)) + '" data-topic="' + escape(part.title) +
+          '" data-when="' + escape(part.when) + '" aria-label="' + escape(part.title + ', ' + part.when) + '"></button>').join('') +
+        '</div></div><span class="tc-occupancy-day-label">' + escape(row.dateLabel) + '</span></div>').join('') +
+      '</div></div><div class="tc-occupancy-tooltip" role="tooltip" hidden><strong></strong><span></span></div>'
+
+    const tooltip = root.querySelector('.tc-occupancy-tooltip')
+    const buttons = [...root.querySelectorAll('.tc-occupancy-segment')]
+    buttons[0].tabIndex = 0
+    function reveal(button) {
+      tooltip.querySelector('strong').textContent = button.dataset.topic
+      tooltip.querySelector('span').textContent = button.dataset.when
+      tooltip.hidden = false
+      const panel = root.getBoundingClientRect()
+      const segment = button.getBoundingClientRect()
+      tooltip.style.left = Math.max(0,Math.min(segment.left - panel.left + (segment.width - tooltip.offsetWidth) / 2,
+        root.clientWidth - tooltip.offsetWidth)) + 'px'
+      tooltip.style.top = Math.max(28,segment.top - panel.top - tooltip.offsetHeight - 6) + 'px'
+    }
+    const hide = () => { tooltip.hidden = true }
+    buttons.forEach((button,index) => {
+      button.addEventListener('mouseenter', () => reveal(button))
+      button.addEventListener('mouseleave', () => {
+        if (document.activeElement !== button) hide()
+      })
+      button.addEventListener('focus', () => {
+        buttons.forEach(item => { item.tabIndex = item === button ? 0 : -1 })
+        reveal(button)
+      })
+      button.addEventListener('blur', hide)
+      button.addEventListener('click', () => reveal(button))
+      button.addEventListener('keydown', event => {
+        if (event.key === 'Escape') hide()
+        if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
+          event.preventDefault()
+          const direction = ['ArrowLeft','ArrowUp'].includes(event.key) ? -1 : 1
+          buttons[(index + direction + buttons.length) % buttons.length].focus()
+        }
+      })
+    })
+    return root
+  }
+
   function render(track, options) {
     const opts = { checkedTopics: [], ...options }
     const { icon, escape, checkedTopics, onTopicToggle, onTopicRemove, onEditTopics, onModeChange, onChooseLoadPlan } = opts
@@ -339,5 +454,5 @@
     return root
   }
 
-  window.TrackCharts = { render }
+  window.TrackCharts = { render, renderOccupancy }
 })()

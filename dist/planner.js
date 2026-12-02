@@ -950,6 +950,7 @@
           '</button><div><strong tabindex="-1" data-tp-week-heading>' + escape(datesLabel(selectedWeek,days[6])) +
           '</strong><span>Неделя ' + position + ' из ' + totalWeeks + '</span></div><button type="button" data-tp-action="next" class="tp-small" aria-label="Следующая неделя"' +
           (selectedWeek >= last ? ' disabled' : '') + '>' + (icon('chevron-right',18) || '<span aria-hidden="true">›</span>') + '</button></div>' +
+          '<div data-tp-occupancy></div>' +
           dayPicker(days,sessionsByDay,reserveByDay) +
           ((monitor || selectedDay) ? '<div class="tp-filter-bar">' +
             (monitor ? '<div class="tp-filters" aria-label="Статусы занятий">' + activeFilters.map(([key,label]) =>
@@ -965,6 +966,12 @@
           '<button type="button" data-tp-action="apply" class="tp-small tp-primary"' +
           (applying || editing || (options.launch && plan.unscheduledMinutes > 0) || (!plan.sessions.some(item => formatSessionStatus(item) === 'planned') && !plan.reserveSlots.length) ? ' disabled' : '') + '>' +
           icon('check',16) + (applying ? 'Сохраняем…' : confirmationText) + '</button></div>' : '');
+      const occupancy = section.querySelector('[data-tp-occupancy]');
+      if (occupancy) {
+        const chart = window.TrackCharts?.renderOccupancy(plan,days,sessionsByDay,reserveByDay,escape);
+        if (chart) occupancy.replaceWith(chart);
+        else occupancy.remove();
+      }
     }
 
     function setFeedback(text,error = false) {
