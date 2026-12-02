@@ -341,7 +341,7 @@
   ];
 
   function builderNavigation(track,agenda) {
-    const disabled = !track.topics.some(topic => !topic.optional) || !!goalChoice;
+    const disabled = !canScheduleProgram(track);
     const current = builderStage === 'progress' ? 3 : builderSteps.findIndex(([id]) => id === builderStage);
     return '<nav class="builder-steps" aria-label="Этапы подготовки">' +
       builderSteps.map(([id,glyph,label],index) => '<button type="button" class="builder-step' + (index < current ? ' is-complete' : '') + '" data-builder-step="' + id + '"' +
@@ -359,7 +359,9 @@
 
   function moveBuilder(stage,element) {
     if (activeView !== 'builder') return;
-    if ((stage === 'program' || stage === 'schedule') && (goalChoice || !currentTrack().totalTopics)) return;
+    const track = currentTrack();
+    if (stage === 'program' && (goalChoice || !track.totalTopics)) return;
+    if (stage === 'schedule' && !canScheduleProgram(track)) return;
     if (builderStage === 'schedule' && (stage === 'program' || stage === 'interview')) builderChat?.keepWindows();
     if (builderStage !== stage && builderChat?.isConnected) {
       const notes = {program:['Проверить программу','Можно изменить темы, порядок и длительность занятий.'],
@@ -406,152 +408,245 @@
       (lesson.studentId === state.draft.studentId || Object.values(state.draft.assigned).includes(lesson.tutorId)));
   }
 
-  const hoursFromMinutes = minutes => number(Math.round(minutes / 60 * 100) / 100) + ' ч';
+  const topicMinutes = topic => Math.round(topic.hours * 60);
+  const hoursFromMinutes = minutes => minutes ? window.TrackPlanner.durationLabel(minutes) : '0 ч';
+  const sumTopicMinutes = topics => topics.reduce((sum,topic)=>sum+topicMinutes(topic),0);
+
+  function programSignature(track) {
+    const extras = new Set(state.draft.scheduleExtraIds || []);
+    return JSON.stringify([track.weeks,track.weeklyHours,track.loadPlan.id,
+      track.topics.map(topic=>[topic.id,topicMinutes(topic),!!topic.optional,extras.has(topic.id)])]);
+  }
+
+  function canScheduleProgram(track) {
+    return !goalChoice && track.topics.some(topic=>!topic.optional) &&
+      (state.draft.programFit === programSignature(track) || Boolean(state.draft.agenda && !state.draft.scheduleDirty));
+  }
+
+  function reviewBudget(track) {
+    const planner = window.TrackPlanner;
+    const legacyWindows = builderChat?.readAvailability();
+    const availability = legacyWindows?.windows?.length || legacyWindows?.reserveWindows?.length ? legacyWindows : null;
+    const chosen = new Set(state.draft.scheduleExtraIds || []);
+    const included = track.topics.filter(topic=>!topic.optional || chosen.has(topic.id));
+    const checked = [...new Set([...state.draft.checked,...(reportCompletions.get(state.draft.id + ':' + state.draft.studentId) || [])])];
+    const history = (currentAgenda()?.sessions || []).filter(session=>session.status==='completed' && session.reservePurpose!=='optional');
+    const completedByTopic = new Map();
+    for (const lesson of history) {
+      for (const [id, minutes] of Object.entries(lesson.topicMinutes || {})) {
+        if (Number.isFinite(minutes) && minutes>0) completedByTopic.set(id,(completedByTopic.get(id) || 0)+minutes);
+      }
+    }
+    const currentMinutes = sumTopicMinutes(included);
+    const doneMinutes = currentMinutes - planner.remainingLessonMinutes({topics:included, completedTopicIds:checked,
+      existingSessions:history,replan:true});
+    const capacity = planner.programCapacity(planningTrack(track),availability,busyForTrack(),checked);
+    const target = capacity.availableMinutes + doneMinutes;
+    const fit = planner.fitProgramHours(included,target,checked,completedByTopic);
+    const estimatedExtra = currentMinutes ? Math.round(target * sumTopicMinutes(included.filter(topic=>topic.optional)) / currentMinutes) : 0;
+    const plannedExtra = fit.minutesById ? included.filter(topic=>topic.optional)
+      .reduce((sum,topic)=>sum+(fit.minutesById.get(topic.id) || 0),0) : estimatedExtra;
+    return {target,plannedExtra,fit,estimated:capacity.estimated};
+  }
 
   function renderProgramReview() {
     const host = main.querySelector('[data-program-review]');
     if (!host) return;
     const track = currentTrack();
-    const selected = new Set(track.topics.map(topic => topic.id));
-    const availableTopics = state.topics.some(topic => !selected.has(topic.id));
-    const checked = [...new Set([...state.draft.checked,...(reportCompletions.get(state.draft.id + ':' + state.draft.studentId) || [])])];
-    const capacity = window.TrackPlanner.programCapacity(planningTrack(track),builderChat?.readAvailability(),busyForTrack(),checked);
+    const budget = reviewBudget(track);
+    const canContinue = canScheduleProgram(track);
+    const hasCore = track.topics.some(topic=>!topic.optional);
+    const selected = new Set(state.draft.scheduleExtraIds || []);
     const line = (flag, glyph, title, topic, disabled = false) => '<button type="button" class="icon-button rp-icon" data-review-action="' + flag +
       '" data-topic-id="' + escape(topic.id) + '" aria-label="' + escape(title + ': ' + topic.name) + '" title="' + escape(title) + '"' +
       (disabled ? ' disabled' : '') + '>' + icon(glyph,16) + '</button>';
     function group(optional) {
       const topics = track.topics.filter(topic => !!topic.optional === optional);
-      return '<section class="rp-card"><div class="rp-list-head"><h3>' +
-        (optional ? 'Дополнительные навыки' : 'Обязательные темы') + '</h3><span>' + number(topics.length) + '</span></div>' +
-        (topics.length ? '<ul class="rp-list">' + topics.map((topic,index) => '<li class="rp-topic" data-review-topic="' +
-          escape(topic.id) + '" draggable="true"><span class="rp-grip" aria-hidden="true"></span><div class="rp-topic-name"><strong>' +
-          escape(topic.name) + '</strong><small>' + escape(track.subjects.find(subject => subject.id === topic.subjectId)?.name || '') +
-          '</small>' + (optional ? '<label class="chat-extra"><input type="checkbox" data-chat-extra="' + escape(topic.id) + '"' +
-          ((state.draft.scheduleExtraIds || []).includes(topic.id) ? ' checked' : '') + '>Включить в расписание</label>' : '') + '</div><span class="rp-hours">' + hoursFromMinutes(Math.round(topic.hours * 60)) + '</span><div class="rp-topic-actions">' +
-          line('up','chevron-up','Поднять',topic,index === 0) + line('down','chevron-down','Опустить',topic,index === topics.length - 1) +
-          line('edit','pencil','Редактировать',topic) + '</div></li>').join('') + '</ul>' : '') +
-        '<button type="button" class="rp-add" data-review-action="add" data-optional="' + optional + '"' +
-        (!availableTopics ? ' disabled' : '') + '>' + icon('plus',17) + 'Добавить тему</button></section>';
+      return '<section class="rp-card rp-topic-group" data-review-group="'+optional+'"><div class="rp-list-head"><h3>'+
+        (optional ? 'Дополнительные темы' : 'Обязательные темы') + '</h3>'+
+        '<button type="button" class="rp-add" data-review-action="add" data-optional="'+optional+'" aria-label="Добавить '+(optional?'дополнительную':'обязательную')+' тему">'+
+        icon('plus',16)+'Добавить</button></div><ul class="rp-list">'+
+        topics.map((topic,index)=>'<li class="rp-topic" data-review-topic="'+escape(topic.id)+'">'+
+          '<span class="rp-grip" aria-hidden="true"></span><div class="rp-topic-name">'+
+          '<button type="button" class="rp-topic-detail" data-review-action="edit" data-topic-id="'+escape(topic.id)+'">'+escape(topic.name)+'</button>'+
+          '<small>'+escape(track.subjects.find(subject=>subject.id===topic.subjectId)?.name || '')+'</small>'+
+          (optional?'<label class="chat-extra"><input type="checkbox" data-chat-extra="'+escape(topic.id)+'"'+
+            (selected.has(topic.id)?' checked':'')+'>Включить в расписание</label>':'')+
+          '</div><span class="rp-hours">'+hoursFromMinutes(topicMinutes(topic))+'</span><div class="rp-topic-actions">'+
+          line('up','chevron-up','Поднять',topic,index===0)+line('down','chevron-down','Опустить',topic,index===topics.length-1)+
+          line('edit','pencil','Открыть карточку',topic)+'</div></li>').join('')+
+        '</ul>'+(!topics.length ? '<p class="rp-empty">Перетащите сюда тему или добавьте её из каталога.</p>' : '')+'</section>';
     }
-    const ratio = capacity.remainingMinutes ? Math.min(100,100 * (capacity.remainingMinutes - capacity.unscheduledMinutes) / capacity.remainingMinutes) : 100;
-    const hasCore = track.topics.some(topic => !topic.optional);
-    host.innerHTML = '<header class="rp-title"><h2>Проверьте программу</h2></header><div class="rp-layout"><div class="rp-lists">' +
-      group(false) + group(true) + '</div><aside class="rp-card rp-load" aria-label="Нагрузка"><h3>Нагрузка</h3><dl class="rp-stats">' +
-      '<div><dt>В программе</dt><dd>' + hoursFromMinutes(capacity.plannedMinutes) + '</dd></div>' +
-      '<div><dt>' + (capacity.estimated ? 'Доступно по оценке' : 'Доступно в окнах') + '</dt><dd>' + hoursFromMinutes(capacity.availableMinutes) + '</dd></div></dl>' +
-      (capacity.plannedMinutes !== capacity.remainingMinutes ? '<p class="rp-note">Осталось пройти ' + hoursFromMinutes(capacity.remainingMinutes) + '.</p>' : '') +
-      (hasCore ? '<p class="rp-status ' + (capacity.unscheduledMinutes ? 'rp-warning' : 'rp-ok') + '">' +
-        icon(capacity.unscheduledMinutes ? 'info' : 'circle-check',19) +
-        (capacity.unscheduledMinutes ? 'Не хватает ' + hoursFromMinutes(capacity.unscheduledMinutes) :
-          capacity.estimated ? 'По оценке программа помещается' : 'Программа помещается в расписание') + '</p>' +
-        '<div class="rp-bar" aria-hidden="true"><span style="width:' + ratio + '%"></span></div>' : '<p class="rp-note">Добавьте обязательную тему для расписания.</p>') +
-      '<p class="rp-note">' + (capacity.estimated ? 'Оценка по сроку и часам в неделю. После выбора окон расчёт уточнится.' :
-        'Учтены основные окна, ограничения нагрузки и занятость. Резервные окна остаются свободными.') + '</p>' +
-      '<div class="rp-load-actions"><button type="button" class="button secondary" data-review-action="extend">Продлить срок</button>' +
-      '<button type="button" class="button secondary" data-review-action="windows"' + (!hasCore ? ' disabled' : '') +
-      '>Добавить окна</button></div></aside></div>' +
-      '<details class="rp-tutors"><summary>Преподаватели и параметры трека</summary><div>' + tutorsPanel(track) + examsPanel(track) +
-      '<button type="button" class="button secondary" data-action="settings">Параметры трека</button>' +
-      '<button type="button" class="button secondary" data-review-action="load-plan">Форма нагрузки</button></div></details>' +
-      '<footer class="rp-footer"><button type="button" class="button secondary" data-builder-step="interview">Назад</button>' +
-      '<button type="button" class="button primary" data-builder-step="schedule"' + (!hasCore ? ' disabled' : '') +
-      '>Перейти к расписанию</button></footer>';
+    const required = sumTopicMinutes(track.topics.filter(topic=>!topic.optional));
+    const optional = sumTopicMinutes(track.topics.filter(topic=>topic.optional));
+    const pairs = [
+      ['Всего',required+optional,budget.target],
+      ['Обязательные',required,budget.target-budget.plannedExtra],
+      ['Дополнительные',optional,budget.plannedExtra],
+    ];
+    host.innerHTML = '<header class="rp-title"><h2>Планирование программы</h2></header><div class="rp-layout"><div class="rp-lists">'+
+      group(false)+group(true)+'</div><aside class="rp-card rp-load" aria-label="Часы программы"><h3>Часы программы</h3>'+
+      '<table class="rp-hours-table"><thead><tr><th scope="col">Темы</th><th scope="col">В программе</th><th scope="col">Запланировано</th></tr></thead>'+
+      '<tbody>'+pairs.map(([label,current,target])=>'<tr><th scope="row">'+label+'</th><td>'+hoursFromMinutes(current)+
+        '</td><td>'+hoursFromMinutes(target)+'</td></tr>').join('')+'</tbody></table>'+
+      '<button type="button" class="button primary rp-fit" data-review-action="fit"'+(!hasCore?' disabled':'')+'>Пересчитать</button>'+
+      '<p class="rp-note" role="status" data-review-fit-status>'+ (canContinue?'Программа готова. Можно перейти к расписанию.' :
+        budget.estimated?'План рассчитан по сроку и недельной нагрузке.':'План рассчитан по выбранным окнам.')+'</p>'+
+      '<p class="rp-note">В план входят дополнительные темы с отметкой «Включить в расписание».</p></aside></div>'+
+      '<details class="rp-tutors"><summary>Преподаватели и параметры трека</summary><div>'+tutorsPanel(track)+examsPanel(track)+
+      '<button type="button" class="button secondary" data-action="settings">Параметры трека</button>'+
+      '<button type="button" class="button secondary" data-review-action="load-plan">Форма нагрузки</button></div></details>'+
+      '<footer class="rp-footer"><button type="button" class="button secondary" data-builder-step="interview">Назад</button>'+
+      '<button type="button" class="button primary" data-builder-step="schedule"'+(!canContinue?' disabled':'')+'>Перейти к расписанию</button></footer>';
   }
 
-  function updateProgram(ids, overrides = state.draft.topicOverrides) {
+  function updateProgram(ids, overrides = state.draft.topicOverrides, fitted = false) {
     state.draft.topicIds = ids;
     state.draft.topicOverrides = overrides;
     state.draft.scheduleDirty = true;
+    state.draft.programFit = fitted ? programSignature(currentTrack()) : null;
     persist();
     renderOverview();
   }
 
-  function moveProgramTopic(id,targetId) {
+  function moveProgramTopic(id, optional, targetId, after = false) {
     const topics = currentTrack().topics;
-    const topic = topics.find(item => item.id === id);
-    const target = topics.find(item => item.id === targetId);
-    if (!topic || !target || id === targetId || !!topic.optional !== !!target.optional) return;
-    const ids = topics.map(item => item.id);
-    const from = ids.indexOf(id);
-    const to = ids.indexOf(targetId);
-    ids.splice(from,1);
-    ids.splice(to,0,id);
-    updateProgram(ids);
+    const topic = topics.find(item=>item.id===id);
+    if (!topic || targetId===id) return;
+    const peers = topics.filter(item=>item.id!==id && !!item.optional===optional);
+    const ids = topics.filter(item=>item.id!==id).map(item=>item.id);
+    const targetIndex = ids.indexOf(targetId);
+    const end = peers.length ? ids.indexOf(peers.at(-1).id)+1 : ids.length;
+    ids.splice(targetIndex<0 ? end : targetIndex+Number(after),0,id);
+    if (!!topic.optional!==optional) state.draft.scheduleExtraIds = (state.draft.scheduleExtraIds || []).filter(value=>value!==id);
+    const overrides = {...state.draft.topicOverrides,[id]:{...state.draft.topicOverrides[id],optional}};
+    updateProgram(ids,overrides);
+  }
+
+  let careerCatalogTopics;
+  function reviewCatalog() {
+    careerCatalogTopics ||= window.HodProfessions.search('','').flatMap(role =>
+      role.program.branches.flatMap(branch => {
+        const plan = window.GoalChat.buildPlan({goal:role.goal,focus:branch.name});
+        return plan.topics.map(topic=>({topic,subject:plan.subjects.find(subject=>subject.id===topic.subjectId)}));
+      }));
+    const subjects = new Map([...catalog.subjects,...state.customSubjects].map(subject=>[subject.id,subject]));
+    const rows = new Map(careerCatalogTopics.map(row=>[row.topic.id,row]));
+    for (const topic of state.topics) rows.set(topic.id,{topic,subject:subjects.get(topic.subjectId)});
+    return [...rows.values()].filter(row=>row.subject);
+  }
+
+  function openTopicCatalog(track, optional) {
+    const used = new Set(track.topics.map(topic=>topic.subjectId+'|'+topic.name));
+    const roles = new Map(window.HodProfessions.search('','').map(role=>[role.id,role]));
+    const all = reviewCatalog().filter(({topic})=>!used.has(topic.subjectId+'|'+topic.name)).map(({topic,subject})=>{
+      const role = roles.get(topic.careerId);
+      return {topic,subject,direction:role ? window.HodProfessions.fields[role.field] : subject.name, context:role?.name || ''};
+    });
+    const distinct = [...new Map(all.map(row=>[row.topic.subjectId+'|'+row.topic.name,row])).values()];
+    const compare = new Intl.Collator('ru');
+    distinct.sort((a,b)=>compare.compare(a.direction,b.direction) || compare.compare(a.topic.name,b.topic.name));
+    const normalize = text=>text.toLocaleLowerCase('ru').replaceAll('ё','е').trim();
+    openDialog(optional?'Добавить дополнительную тему':'Добавить обязательную тему',
+      '<div class="dialog-form rp-catalog"><label>Поиск тем<input type="search" autofocus placeholder="Название темы или направление"></label>'+
+      '<p role="status" class="rp-catalog-count"></p><div class="rp-catalog-results"></div></div>',null,true);
+    const field = dialog.querySelector('input');
+    const results = dialog.querySelector('.rp-catalog-results');
+    function draw() {
+      const tokens = normalize(field.value).split(/\s+/u).filter(Boolean);
+      const groups = new Map();
+      for (const row of distinct) {
+        const text = normalize([row.direction,row.topic.name,row.context,row.topic.description || ''].join(' '));
+        if (!tokens.every(word=>text.includes(word))) continue;
+        if (!groups.has(row.direction)) groups.set(row.direction,[]);
+        groups.get(row.direction).push(row);
+      }
+      const count = [...groups.values()].reduce((sum,rows)=>sum+rows.length,0);
+      dialog.querySelector('.rp-catalog-count').textContent = count?'Найдено тем: '+count:'Подходящих тем нет.';
+      results.innerHTML = [...groups].map(([name,rows])=>'<section><h3>'+escape(name)+'</h3><ul>'+
+        rows.map(({topic,context})=>'<li><button type="button" data-review-catalog-id="'+escape(topic.id)+'"><span>'+
+          escape(topic.name)+(context?'<small>'+escape(context)+'</small>':'')+'</span><span>'+
+          hoursFromMinutes(topicMinutes(topic))+'</span></button></li>').join('')+'</ul></section>').join('');
+    }
+    field.addEventListener('input',draw);
+    results.addEventListener('click',event=>{
+      const button = event.target.closest('[data-review-catalog-id]');
+      const row = button && distinct.find(item=>item.topic.id===button.dataset.reviewCatalogId);
+      if (!row) return;
+      const {topic,subject} = row;
+      const current = currentTrack();
+      if (current.topics.some(item=>item.id===topic.id)) return;
+      if (!state.topics.some(item=>item.id===topic.id)) state.topics.push(copy(topic));
+      if (!catalog.subjects.some(item=>item.id===subject.id) && !state.customSubjects.some(item=>item.id===subject.id)) {
+        state.customSubjects.push(copy(subject));
+      }
+      state.draft.subjectIds = [...new Set([...current.subjectIds,subject.id])];
+      dialog.close();
+      updateProgram([...current.topics.map(item=>item.id),topic.id],{...state.draft.topicOverrides,[topic.id]:{optional}});
+      main.querySelector('[data-review-action="add"][data-optional="'+optional+'"]')?.focus();
+    });
+    draw();
   }
 
   function reviewAction(button) {
     const track = currentTrack();
-    const ids = track.topics.map(item => item.id);
+    const ids = track.topics.map(item=>item.id);
     const action = button.dataset.reviewAction;
-    const topic = track.topics.find(item => item.id === button.dataset.topicId);
-    if (action === 'windows') { enterSchedule(true); return; }
     if (action === 'load-plan') { chooseLoadPlan(); return; }
-    if (action === 'extend') {
-      openDialog('Продлить срок','<form class="dialog-form"><label>Недель подготовки<input name="weeks" type="number" min="' +
-        Math.min(104,track.weeks + 1) + '" max="104" step="1" value="' + Math.min(104,track.weeks + 1) +
-        '" required></label>' + dialogButtons('Пересчитать') + '</form>',data => {
-        const weeks = Number(data.get('weeks'));
-        if (!Number.isInteger(weeks) || weeks < track.weeks || weeks > 104) return;
-        builderChat?.updateTerm(weeks);
-        state.draft.weeks = weeks;
-        state.draft.scheduleDirty = true;
-        persist();
-        dialog.close();
-        renderOverview();
-        main.querySelector('[data-review-action="extend"]')?.focus();
-      });
+    if (action === 'add') { openTopicCatalog(track,button.dataset.optional==='true'); return; }
+    if (action === 'fit') {
+      const {fit} = reviewBudget(track);
+      if (!fit.minutesById) {
+        main.querySelector('[data-review-fit-status]').textContent = 'С таким планом часы не сходятся. Допустимый объём от '+
+          hoursFromMinutes(fit.minimum)+' до '+hoursFromMinutes(fit.maximum)+'. Измените срок или недельную нагрузку в параметрах трека.';
+        return;
+      }
+      const overrides = {...state.draft.topicOverrides};
+      for (const [id,minutes] of fit.minutesById) overrides[id]={...overrides[id],hours:minutes/60};
+      updateProgram(ids,overrides,true);
+      main.querySelector('.rp-footer [data-builder-step="schedule"]')?.focus();
       return;
     }
-    if (action === 'add') {
-      const options = [...catalog.subjects,...state.customSubjects].map(subject => {
-        const matching = state.topics.filter(item => item.subjectId === subject.id && !ids.includes(item.id));
-        return matching.length ? '<optgroup label="' + escape(subject.name) + '">' + matching.map(item =>
-          '<option value="' + escape(item.id) + '">' + escape(item.name) + '</option>').join('') + '</optgroup>' : '';
-      }).join('');
-      if (!options) return;
-      const optional = button.dataset.optional === 'true';
-      openDialog('Добавить тему','<form class="dialog-form"><label>Тема из библиотеки<select name="topic" required>' +
-        '<option value="">Выберите тему</option>' + options + '</select></label>' + dialogButtons('Добавить') + '</form>',data => {
-        const item = state.topics.find(item => item.id === data.get('topic'));
-        if (!item || ids.includes(item.id)) return;
-        state.draft.subjectIds = [...new Set([...track.subjectIds,item.subjectId])];
-        dialog.close();
-        updateProgram([...ids,item.id],{...state.draft.topicOverrides,[item.id]:{optional}});
-        main.querySelector('[data-review-action="add"][data-optional="' + optional + '"]')?.focus();
-      });
-      return;
-    }
+    const topic = track.topics.find(item=>item.id===button.dataset.topicId);
     if (!topic) return;
+    const focusTopic = () => main.querySelector('.rp-topic-detail[data-topic-id="'+CSS.escape(topic.id)+'"]')?.focus();
     if (action === 'up' || action === 'down') {
-      const peers = track.topics.filter(item => !!item.optional === !!topic.optional);
-      moveProgramTopic(topic.id,peers[peers.indexOf(topic) + (action === 'up' ? -1 : 1)]?.id);
-      main.querySelector('[data-review-action="edit"][data-topic-id="' + CSS.escape(topic.id) + '"]')?.focus();
+      const peers = track.topics.filter(item=>!!item.optional===!!topic.optional);
+      const peer = peers[peers.indexOf(topic)+(action==='up'?-1:1)];
+      if (peer) moveProgramTopic(topic.id,!!topic.optional,peer.id,action==='down');
+      focusTopic();
     } else if (action === 'edit') {
-      openDialog('Редактировать тему','<form class="dialog-form"><p>' + escape(topic.name) + '</p><label>Длительность, ч' +
-        '<input name="hours" type="number" min="0.25" max="200" step="any" value="' + Number(topic.hours) + '" required></label>' +
-        '<label>Группа<select name="kind"><option value="required"' + (!topic.optional ? ' selected' : '') +
-        '>Обязательная</option><option value="optional"' + (topic.optional ? ' selected' : '') +
-        '>Дополнительная</option></select></label><button class="button secondary" type="button" data-remove-review-topic>Убрать из программы</button>' +
-        dialogButtons('Сохранить тему') + '</form>',data => {
+      const subject = track.subjects.find(item=>item.id===topic.subjectId);
+      openDialog(topic.name,'<p class="rp-topic-context">'+escape([subject?.name,topic.level].filter(Boolean).join(' · '))+'</p>'+
+        (topic.description?'<p class="rp-topic-description">'+escape(topic.description)+'</p>':'')+
+        '<form class="dialog-form"><label>Длительность, ч<input name="hours" type="number" min="0.25" max="200" step="any" value="'+
+        Math.round(topic.hours*1000)/1000+'" required></label><label>Раздел программы<select name="kind"><option value="required"'+
+        (!topic.optional?' selected':'')+'>Обязательные темы</option><option value="optional"'+
+        (topic.optional?' selected':'')+'>Дополнительные темы</option></select></label>'+
+        '<button class="button secondary rp-remove" type="button" data-remove-review-topic>Удалить из программы</button>'+
+        dialogButtons('Сохранить тему')+'</form>',data=>{
         const hours = Number(data.get('hours'));
-        if (!Number.isFinite(hours) || hours < .25 || hours > 200) return;
+        const optional = data.get('kind') === 'optional';
+        if (!Number.isFinite(hours) || hours<.25 || hours>200) return;
+        if (optional!==!!topic.optional) state.draft.scheduleExtraIds = (state.draft.scheduleExtraIds || []).filter(id=>id!==topic.id);
         dialog.close();
-        updateProgram(ids,{...state.draft.topicOverrides,[topic.id]:{hours,optional:data.get('kind') === 'optional'}});
-        main.querySelector('[data-review-action="edit"][data-topic-id="' + CSS.escape(topic.id) + '"]')?.focus();
-      });
-      dialog.querySelector('[data-remove-review-topic]').addEventListener('click',() => {
+        updateProgram(ids,{...state.draft.topicOverrides,[topic.id]:{hours:Math.round(hours*60)/60,optional}});
+        focusTopic();
+      },true);
+      dialog.querySelector('[data-remove-review-topic]').addEventListener('click',()=>{
         const overrides = {...state.draft.topicOverrides};
         delete overrides[topic.id];
-        state.draft.checked = state.draft.checked.filter(id => id !== topic.id);
+        state.draft.checked = state.draft.checked.filter(id=>id!==topic.id);
+        state.draft.scheduleExtraIds = (state.draft.scheduleExtraIds || []).filter(id=>id!==topic.id);
         dialog.close();
-        updateProgram(ids.filter(id => id !== topic.id),overrides);
-        main.querySelector('[data-review-action="add"][data-optional="' + !!topic.optional + '"]')?.focus();
+        updateProgram(ids.filter(id=>id!==topic.id),overrides);
+        main.querySelector('[data-review-action="add"][data-optional="'+!!topic.optional+'"]')?.focus();
       });
     }
   }
 
   function enterSchedule(edit = false) {
-    if (!currentTrack().topics.some(topic => !topic.optional) || goalChoice) return;
+    if (!canScheduleProgram(currentTrack())) return;
     moveBuilder('schedule');
     builderChat?.openSchedule({edit});
   }
@@ -900,7 +995,7 @@
       name:draft.name || saved.name,goal:draft.goal,programId:draft.programId,weeks:draft.weeks,
       weeklyHours:draft.weeklyHours,loadPlanId:draft.loadPlanId,assigned:draft.assigned,conditions:draft.conditions,
       topicIds:track.topics.map(topic=>topic.id),topicOverrides:draft.topicOverrides,scheduleExtraIds:draft.scheduleExtraIds || [],checked:draft.checked,
-      subjectIds:track.subjectIds,scheduleDirty:draft.scheduleDirty,
+      subjectIds:track.subjectIds,scheduleDirty:draft.scheduleDirty,programFit:draft.programFit || null,
     }));
     saved.updatedAt = new Date().toISOString();
     persist();
@@ -983,7 +1078,7 @@
     main.replaceChildren(window.AppViews.render(activeView, context));
   }
 
-  function openDialog(title, body, onSubmit) {
+  function openDialog(title, body, onSubmit, modal = false) {
     if (dialog.open) dialog.close();
     if (!dialog.isConnected) document.body.append(dialog);
     dialog.innerHTML = '<div class="dialog-content"><div class="dialog-head"><h2 id="app-dialog-title">' + escape(title) + '</h2><button type="button" class="icon-button" data-close aria-label="Закрыть">' + icon('x',18) + '</button></div>' + body + '</div>';
@@ -993,7 +1088,7 @@
       event.preventDefault();
       onSubmit(new FormData(event.target), event.target);
     });
-    if (activeView === 'builder' && builderChat?.isConnected) {
+    if (!modal && activeView === 'builder' && builderChat?.isConnected) {
       builderChat.append(dialog);
       if (typeof dialog.show === 'function') dialog.show(); else dialog.showModal();
       dialog.scrollIntoView?.({block:'nearest'});
@@ -1281,26 +1376,70 @@
   }
 
   const actions = {openCalendar(id){openTrack(id);enterSchedule();},archived,copyStudentLink,invites:()=>portalInvites,lessons:()=>portalLessons,openTrack, newTrack, openStudent, assignTutor};
-  let draggedTopic;
+  let programDrag;
 
-  main.addEventListener('dragstart', event => {
-    const row = event.target.closest('[data-review-topic]');
-    if (!row || !event.dataTransfer) return;
-    draggedTopic = row.dataset.reviewTopic;
-    event.dataTransfer.setData('text/plain',draggedTopic);
-    event.dataTransfer.effectAllowed = 'move';
-  });
-  main.addEventListener('dragend', () => { draggedTopic = null; });
-  main.addEventListener('dragover', event => {
-    if (draggedTopic && event.target.closest('[data-review-topic]')) event.preventDefault();
-  });
-  main.addEventListener('drop', event => {
-    const row = event.target.closest('[data-review-topic]');
-    if (!draggedTopic || !row) return;
+  function clearProgramDrop() {
+    main.querySelectorAll('[data-review-drop]').forEach(item=>delete item.dataset.reviewDrop);
+  }
+
+  function programDrop(x,y) {
+    const hit = document.elementFromPoint(x,y);
+    const group = hit?.closest('[data-review-group]');
+    if (!group) return null;
+    const row = hit.closest('[data-review-topic]');
+    const bounds = row?.getBoundingClientRect();
+    return {group,row,after:Boolean(bounds && y>=bounds.top+bounds.height/2)};
+  }
+
+  function updateProgramDrag() {
+    const drag = programDrag;
+    if (!drag?.started) return;
+    const {x,y} = drag;
+    const margin = 84;
+    const speed = y<margin ? -Math.ceil((margin-y)/6) :
+      y>window.innerHeight-margin ? Math.ceil((y-window.innerHeight+margin)/6) : 0;
+    if (speed) window.scrollBy(0,speed);
+    const target = programDrop(x,y);
+    clearProgramDrop();
+    if (target?.row) target.row.dataset.reviewDrop=target.after?'after':'before';
+    else if (target) target.group.dataset.reviewDrop='group';
+    drag.frame = speed ? requestAnimationFrame(updateProgramDrag) : 0;
+  }
+
+  main.addEventListener('pointerdown',event=>{
+    const grip = event.target.closest('.rp-grip');
+    if (!grip || programDrag || event.button!==0) return;
+    const row = grip.closest('[data-review-topic]');
+    programDrag={id:row.dataset.reviewTopic,row,pointer:event.pointerId,x:event.clientX,y:event.clientY,started:false,frame:0};
+    main.setPointerCapture(event.pointerId);
     event.preventDefault();
-    moveProgramTopic(draggedTopic,row.dataset.reviewTopic);
-    draggedTopic = null;
   });
+  main.addEventListener('pointermove',event=>{
+    const drag = programDrag;
+    if (!drag || drag.pointer!==event.pointerId) return;
+    if (!drag.started && Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<5) return;
+    drag.started=true;
+    drag.row.dataset.reviewDragging='';
+    drag.x=event.clientX;
+    drag.y=event.clientY;
+    cancelAnimationFrame(drag.frame);
+    updateProgramDrag();
+  });
+  function finishProgramDrag(event, dropped) {
+    const drag = programDrag;
+    if (!drag || drag.pointer!==event.pointerId) return;
+    programDrag=null;
+    cancelAnimationFrame(drag.frame);
+    delete drag.row.dataset.reviewDragging;
+    clearProgramDrop();
+    const target = dropped && drag.started ? programDrop(event.clientX,event.clientY) : null;
+    if (!target) return;
+    moveProgramTopic(drag.id,target.group.dataset.reviewGroup==='true',target.row?.dataset.reviewTopic,target.after);
+    main.querySelector('.rp-topic-detail[data-topic-id="'+CSS.escape(drag.id)+'"]')?.focus({preventScroll:true});
+  }
+  main.addEventListener('pointerup',event=>finishProgramDrag(event,true));
+  main.addEventListener('pointercancel',event=>finishProgramDrag(event,false));
+  main.addEventListener('lostpointercapture',event=>finishProgramDrag(event,false));
 
   main.addEventListener('submit', event => {
     if (event.target.id === 'program-choice' && goalChoice) {
@@ -1318,6 +1457,7 @@
       const chosen = new Set(state.draft.scheduleExtraIds || []);
       if (event.target.checked) chosen.add(id); else chosen.delete(id);
       state.draft.scheduleExtraIds = [...chosen];
+      state.draft.programFit = null;
       state.draft.scheduleDirty = true;
       persist();
       renderOverview();

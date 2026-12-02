@@ -252,6 +252,41 @@
       unscheduledMinutes:actual.unscheduledMinutes,estimated:false};
   }
 
+  function fitProgramHours(topics, targetMinutes, completedIds = [], completedByTopic = new Map()) {
+    const done = new Set(completedIds);
+    const rows = topics.map(topic => {
+      const minutes = Math.round(topic.hours * 60);
+      const fixed = done.has(topic.id);
+      const lower = fixed ? minutes : Math.max(15, Math.min(minutes, completedByTopic.get(topic.id) || 0));
+      return {id:topic.id,minutes,lower,upper:fixed ? minutes : Math.max(12000,lower)};
+    });
+    const sum = key => rows.reduce((total,row)=>total+row[key],0);
+    const minimum = sum('lower');
+    const maximum = sum('upper');
+    if (!rows.length || targetMinutes < minimum || targetMinutes > maximum) return {minimum,maximum};
+    const scaled = (row, factor) => Math.min(row.upper, Math.max(row.lower, Math.max(1,row.minutes) * factor));
+    let low = 0;
+    let high = 12000;
+    for (let attempt=0; attempt<55; attempt++) {
+      const middle = (low+high)/2;
+      const total = rows.reduce((amount,row)=>amount+scaled(row,middle),0);
+      if (total <= targetMinutes) low = middle;
+      else high = middle;
+    }
+    let remainder = targetMinutes;
+    const result = rows.map(row => {
+      const value = scaled(row,low);
+      const minutes = Math.floor(value);
+      remainder -= minutes;
+      return {...row,minutes,fraction:value-minutes};
+    });
+    for (const row of [...result].sort((a,b)=>b.fraction-a.fraction)) {
+      if (!remainder) break;
+      if (row.minutes < row.upper) { row.minutes++; remainder--; }
+    }
+    return {minutesById:new Map(result.map(row=>[row.id,row.minutes]))};
+  }
+
   function isProtectedDate(availability, date, week, weeks, loadPlanId) {
     return availability.excludedDates.includes(date) || availability.protectedRestDates.includes(date) || availability.restDays.includes(weekday(date))
       || (loadPlanId === 'taper' && weeks > 1 && week === weeks - 1);
@@ -1170,5 +1205,5 @@
     return section;
   }
 
-  window.TrackPlanner = {build,render,useReserve,normalizeAvailability,moscowDate,reviewedBudget,programCapacity,availableLessonMinutes,remainingLessonMinutes,balanceLabel,durationLabel};
+  window.TrackPlanner = {build,render,useReserve,normalizeAvailability,moscowDate,reviewedBudget,programCapacity,availableLessonMinutes,remainingLessonMinutes,balanceLabel,durationLabel,fitProgramHours};
 })();
