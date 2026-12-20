@@ -21,7 +21,7 @@
     return value.href;
   };
   H.studyAction = async (s,u,a,l,env) => {
-    ok(l && l.plan && (l.status==='learning' || (l.status==='done' && a.type==='study.feedback')),
+    ok(l && l.plan && (l.status==='learning' || (l.status==='done' && ['study.feedback','study.selfRequest','study.selfResolve'].includes(a.type))),
       'Убедитесь, что обучение началось и ещё не завершено');
     const student = u.role==='student' && u.id===l.id;
     const teacher = u.role==='teacher' && (l.leadTeacher===u.id || l.lessons.some(e=>e.teacherId===u.id));
@@ -47,11 +47,20 @@
       }
       case 'study.approve': {
         ok(mine && lesson && !lesson.done && !lesson.chosen);
-        const choices = H.studyChoices(l,lesson).map(x=>x.topic.id);
+        const available = H.studyChoices(l,lesson);
+        const choices = available.map(x=>x.topic.id);
         ok(Array.isArray(a.options) && a.options.length>0 && a.options.length<=choices.length &&
           a.options.every(id=>choices.includes(id)),'Утвердите только доступные темы ближайшего занятия');
         lesson.approved = [...new Set(a.options)];
-        notify(l.id,'Выберите тему ближайшего занятия');
+        if (lesson.approved.length===1) {
+          const {topic:assigned,swap} = available.find(x=>x.topic.id===lesson.approved[0]);
+          if (swap!==lesson) {
+            swap.topicId = lesson.topicId;
+            lesson.topicId = assigned.id;
+            H.refreshSchedule?.(l);
+          }
+          notify(l.id,'Назначена тема «'+assigned.name+'»');
+        } else notify(l.id,'Выберите тему ближайшего занятия');
         break;
       }
       case 'study.choose': {
@@ -71,8 +80,13 @@
         ok(old || (!lesson.done && (lesson.repeat || summary.next?.id===lesson.id)),'Сначала завершите предыдущее занятие');
         const t = summary.topics.find(t=>t.id===lesson.topicId);
         ok(t && (old || lesson.repeat || summary.deps(t)), 'Сначала проверьте предыдущие темы');
-        ok(old || lesson.chosen || !lesson.approved?.length || lesson.approved.includes(t.id),
-          'Ученик ещё не подтвердил изменение темы');
+        if (!old && !lesson.chosen) {
+          if (lesson.approved?.length) {
+            ok(lesson.approved.length===1 && lesson.approved[0]===t.id,'Дождитесь выбора ученика или назначьте одну тему');
+          } else {
+            ok(H.studyChoices(l,lesson).length<=1,'Сначала согласуйте тему занятия с учеником');
+          }
+        }
         const endAt = Date.parse(lesson.date+'T00:00:00+03:00') + (lesson.hour+1)*3600000;
         ok(old || s.demo || Date.now()>=endAt,'Отчёт заполняется после занятия');
         const report = {id:old?.id||H.id(),at:old?.at||at,updatedAt:at,teacherId:u.id,lessonId:lesson.id,topicId:t.id,
@@ -99,17 +113,61 @@
         notify(lesson.teacherId,'Новый отзыв о занятии · '+l.name);
         break;
       }
-      case 'study.self': {
-        ok(student);
+      // v16 submits a cumulative value. New clients use a delta and an
+      // idempotency key, keeping the same weekly row for progress and forecasts.
+      case 'study.self':
+      case 'study.selfAdd':
+      case 'study.selfCorrect':
+      case 'study.selfRequest': {
+        const legacy = a.type==='study.self';
+        const add = a.type==='study.selfAdd';
+        const request = a.type==='study.selfRequest';
+        ok(request ? student && l.status==='done' && l.certificate :
+          student || (a.type==='study.selfCorrect' && H.admin(u)));
         const week = l.weeks?.find(w=>w.start===a.start);
-        ok(week && (s.demo || week.start<=H.today()),'Эта неделя ещё не началась');
-        const rows = l.selfStudy ||= [];
-        const old = rows.find(w=>w.start===a.start);
-        ok(Number.isSafeInteger(a.hours) && a.hours>(old?.hours||0) && a.hours<=week.self,
-          'Можно добавить только оставшиеся часы этой недели');
-        const row = {start:week.start,end:week.end,hours:a.hours,at};
+        ok(week && week.self>0 && (s.demo || week.start<=H.today()),'Проверьте неделю и план самостоятельных занятий');
+        const old = l.selfStudy?.find(w=>w.start===a.start);
+        const before = old?.hours || 0;
+        const operationId = legacy ? H.id() : field(a.operationId,80,true);
+        const reason = (add || legacy) ? '' : field(a.reason,600,true);
+        const prior = [...(l.selfLog||[]), ...(l.selfCases||[])].find(r=>r.id===operationId);
+        if (prior) {
+          ok(prior.actorId===u.id && prior.start===week.start && prior.type===a.type &&
+            prior.before===a.before && prior.after===(add?a.before+a.hours:a.hours) && prior.reason===reason,
+            'Запись уже существует. Обновите план недели');
+          return {duplicate:true};
+        }
+        ok(legacy || a.before===before,'Итог недели изменился. Откройте запись заново');
+        ok(Number.isSafeInteger(a.hours),'Укажите целое число часов');
+        const after = add ? before+a.hours : a.hours;
+        ok((legacy || add) ? after>before && after<=week.self : after>=0 && after<before,
+          (legacy || add) ? 'Можно добавить только оставшиеся часы этой недели' : 'Укажите исправленный итог меньше учтённого');
+        const log = {id:operationId, type:a.type, start:week.start, before, after, at,
+          actorId:u.id, actor:u.name, role:u.role, reason};
+        if (request) {
+          ok(!l.selfCases?.some(r=>r.start===week.start && !r.resolvedAt),'Запрос уже передан администратору');
+          (l.selfCases ||= []).push({...log,certificateId:l.certificate.id});
+          notify('admin','Проверьте часы после выпуска · '+l.name);
+          break;
+        }
+        const row = {start:week.start,end:week.end,hours:after,at};
         if (old) Object.assign(old,row);
-        else rows.push(row);
+        else (l.selfStudy ||= []).push(row);
+        (l.selfLog ||= []).push(log);
+        if (a.type==='study.selfCorrect') {
+          notify(student?'admin':l.id,'Исправлены самостоятельные часы · '+l.name+' · '+before+' → '+after+' ч');
+          if (summary.ready) notify(l.leadTeacher,'До выпуска снова нужно отметить самостоятельные часы · '+l.name);
+        }
+        break;
+      }
+      case 'study.selfResolve': {
+        // A certificate is a signed snapshot. Attach the finding, preserving
+        // the original attestation, learner history and certificate number.
+        ok(H.admin(u) && l.status==='done' && l.certificate && typeof a.confirm==='boolean');
+        const item = l.selfCases?.find(r=>r.id===a.caseId);
+        ok(item && !item.resolvedAt && item.certificateId===l.certificate.id,'Запрос уже рассмотрен или недоступен');
+        Object.assign(item,{confirm:a.confirm,comment:field(a.comment,900,true),resolvedAt:at,reviewer:u.name,reviewerId:u.id});
+        notify(l.id,(a.confirm?'Расхождение подтверждено':'Часы проверены')+' · решение в плане недели');
         break;
       }
       case 'study.material': {
@@ -174,6 +232,7 @@
         ok(student && check && ['assigned','revise'].includes(check.status));
         const repeat = l.lessons.find(e=>e.repeat && e.checkId===check.id && !e.done);
         ok(!repeat,'Сначала пройдите занятие для повторения');
+        if (check.kind==='final') finalReady();
         const answer = field(a.answer,6000);
         const url = validUrl(field(a.url,1500));
         ok(answer || url,'Напишите ответ или прикрепите ссылку на работу');

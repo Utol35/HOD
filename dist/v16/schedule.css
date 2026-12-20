@@ -101,3 +101,30 @@
 .hs-allocation .row{gap:6px}
 .hs-expansion select{max-width:100%;text-overflow:ellipsis}
 .hs-expansion .hs-error:empty{display:none}
+/* Time-budget alternatives sit beside the selected hours, and under them on
+   compact screens. The interview footer keeps the balance in view. */
+.iv-layout .iv-advice{background:linear-gradient(132deg,#f6f5ff,#e6f3ff)}
+.iv-layout .iv-warn{background:#fff4dc;line-height:1.42}
+.hs-choices{display:grid;gap:9px;align-content:start;min-width:0}
+.hs-choices h3{font-size:16px;letter-spacing:-.3px;margin:2px 0}
+.hs-choice{display:grid;text-align:left;gap:5px;color:var(--ink);border:1px solid #cfc6fd;background:linear-gradient(132deg,#fff,#f3f2ff);border-radius:16px;box-shadow:0 4px 12px #4a31b508;min-width:0;width:100%;padding:12px;transition:background-color .2s ease,border-color .2s ease,box-shadow .2s ease}
+.hs-choice:hover,.hs-choice:focus-visible{background:#fff;border-color:var(--accent);box-shadow:0 5px 14px #5432cb17}
+.hs-choice>span{display:flex;align-items:center;justify-content:space-between;gap:4px;color:var(--accent);font-size:14px;font-weight:700}
+.hs-choice>strong{font-size:18px;letter-spacing:-.4px}
+.hs-choice>small{color:var(--muted)}
+.hs-conflict,.hs-choice>.hs-conflict{color:#82410b;background:#fff0d0;border-radius:10px;padding:7px 9px}
+.hs-window-card{display:grid;gap:10px;padding:15px;border-radius:17px;min-width:0;border:1px solid #fff;background:#ffffffba;overflow-wrap:anywhere;font-size:14px;line-height:1.45}
+.hs-window-group{display:grid;gap:5px}
+.hs-window-group>div{display:flex;flex-wrap:wrap;gap:5px}
+.hs-window-card summary{font-weight:650;color:var(--accent);cursor:pointer}
+.hs-window-card ul{padding:0;list-style:none;max-height:245px;overflow:auto;margin:7px 0 0}
+.hs-window-card li{display:grid;gap:3px;padding:8px 0;border-bottom:1px solid var(--line)}
+.hs-window-card li time{font-weight:650}
+.hs-window-card li span{color:var(--muted)}
+@container iv (max-width:560px){
+ .iv-layout .iv-side{grid-template-columns:minmax(0,1fr)}
+ .hs-choices{grid-template-columns:repeat(auto-fit,minmax(min(146px,100%),1fr))}
+ .hs-choices h3,.hs-choices>small{grid-column:1/-1}
+ .hs-choice{align-content:start}
+}
+.hs-assumption{margin-top:8px;line-height:1.45}

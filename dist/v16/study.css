@@ -158,3 +158,25 @@
  .st-counts span{font-size:.9rem;order:-1;margin-top:0}
  .st-counts b{font-size:1rem}
 }
+/* Learning progress and the next action are independent. */
+.st-outcome { border-top:1px solid var(--line);padding-top:12px;font-weight:650;font-size:.89rem }
+.st-note { display:grid;gap:8px;white-space:pre-wrap;background:#fff6e7;color:#724213;
+  padding:12px 15px;border-radius:15px;line-height:1.45 }
+.st-next .st-note { max-height:7rem;overflow:auto }
+.st-handoff { display:flex; align-items:center; gap:12px; border-radius:14px;
+  background:#edf2ff; color:var(--accent); padding:11px 14px }
+.st-handoff svg { flex:none }
+.st-handoff b { display:block; color:var(--ink); margin-top:4px;font-size:.93rem }
+.st-form .st-privacy summary { cursor:pointer }
+.st-form .st-privacy[open] .st-unit { margin-top:12px }
+.st-form .st-line p { min-width:0 }
+.st-root .st-overview { background:linear-gradient(140deg,#ffffffec,#f5f4ffe8) }
+.st-work,.st-week { background:#ffffffbd }
+@media (max-width:620px) {
+  .st-root .st-overview,.st-root .st-next { gap:12px }
+  .st-ring b { font-size:.97rem }
+  .st-main .st-title { min-width:0 }
+  .st-title p { line-height:1.4 }
+  .st-counts { padding-top:10px }
+  .st-outcome { padding-top:10px }
+}

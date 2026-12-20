@@ -89,7 +89,7 @@ async function createRoute(id,lost=false) {
   const plan={programId:id,version:p.version,topics:p.topics.filter(t=>!t.extra),weekly:p.weekly,
     start,end:H.date(start,48),slots,reserve,curve:'flat',breaks:[],manual:[]};
   const draft={goal:p.goal,programId:id,priority:'Для работы',step:1,plan};
-  await act('booked',{when:H.date(start,-1)+'T10:00'});
+  if(id!=='ux')await act('booked',{when:H.date(start,-1)+'T10:00'});
   await act('integration.meeting',{provider:'manual',url:'https://telemost.yandex.ru/j/111111'});
   const student=await invite(admin,leadId,'student-'+leadId,'student');
   const learner=(type,a={},code=200)=>student.act(type,{leadId,...a},code);
@@ -109,9 +109,10 @@ async function createRoute(id,lost=false) {
   assert.equal(poll.s.leads[0].messages.at(-1).role,'system');
   assert.match(poll.s.leads[0].messages.at(-1).text,/\?/u);
   await act('goal',draft);
-  await act('plan',{...draft,calculated:true,step:2});
+  await act('plan',{...draft,calculated:true,step:2,manualEdits:2});
   await act('offer',{...draft,step:2,plan:{...plan,slots:[]}},400);
-  await act('offer',{...draft,step:2,calculated:true});
+  await act('offer',{...draft,step:2,calculated:true,manualEdits:1});
+  assert.equal(admin.s.events.find(e=>e.type==='offer'&&e.leadId===leadId).manualEdits,3);
   const l=admin.lead(leadId);
   assert.equal(l.status,'offer');
   assert.equal(H.sum(l.weeks,'hours'),H.sum(plan.topics,'hours'));
@@ -170,8 +171,8 @@ async function createRoute(id,lost=false) {
     for (const q of lessons) {
       const topic=plan.topics.find(t=>t.id===q.topicId);
       const lessonId=q.id,topicId=topic.id;
-      await teach('study.approve',{lessonId,options:[topicId]});
-      await learner('study.choose',{lessonId,topicId});
+      if(H.studyChoices(route(),route().lessons.find(x=>x.id===lessonId)).length>1)
+        await teach('study.approve',{lessonId,options:[topicId]});
       advance(q.date,q.hour+1);
       await teach('study.report',{lessonId,...report});
       if (q.id===first.id) {
@@ -215,6 +216,28 @@ async function createRoute(id,lost=false) {
   const review={checkId,pass:true,comment:'Итоговая работа соответствует критериям'};
   await learner('study.review',review,400);
   await act('study.review',review,400);
+  if(sql){
+    const firstAttempt=student.lead(leadId).checks.at(-1).attempts.at(-1);
+    await teach('study.review',{checkId,pass:false,comment:'Покажите сверку с исходными данными',attemptAt:firstAttempt.at,queueMs:3700});
+    assert(!route().certificate);
+    const week=route().weeks.find(w=>w.self>0);
+    const fix={operationId:H.id(),start:week.start,before:week.self,hours:week.self-1,reason:'Проверка недельного итога'};
+    await learner('study.selfCorrect',fix);
+    await learner('study.submit',{checkId,answer:'Итоговый проект со сверкой'},400);
+    await teach('study.review',review,400);
+    await teacher.refresh();
+    assert(!route().certificate);
+    assert.equal(route().selfLog,undefined);
+    const add={operationId:H.id(),start:week.start,before:week.self-1,hours:1};
+    await learner('study.selfAdd',add);
+    await learner('study.selfAdd',add);
+    assert.equal(student.lead(leadId).selfLog.filter(e=>e.id===add.operationId).length,1);
+    await learner('study.submit',{checkId,answer:'Итоговый проект со сверкой'});
+    await teach('study.review',{...review,attemptAt:firstAttempt.at},400);
+    await teacher.refresh();
+    assert.equal(route().checks.at(-1).attempts.length,2);
+    review.attemptAt=route().checks.at(-1).attempts.at(-1).at;
+  }
   await teach('study.review',review);
   assert.equal(route().status,'done');
   const certificate=route().certificate;
@@ -250,6 +273,10 @@ try {
   await owner.refresh();
   const s=owner.s;
   assert.equal(s.leads.length,4);
+  const ids=type=>new Set(s.events.filter(e=>e.type===type).map(e=>e.leadId));
+  assert.equal(ids('booked').size,3);
+  assert.deepEqual([...ids('offer')].filter(id=>!ids('booked').has(id)),[s.leads.find(l=>l.programId==='ux').id]);
+  assert.equal(s.events.filter(e=>e.queueMs===3700).length,1);
   assert.equal(s.events.filter(e=>e.type==='done').length,3);
   assert.equal(s.events.filter(e=>e.type==='offer').length,4);
   assert.equal(s.offers.filter(o=>o.acceptedAt && o.dealAt).length,3);

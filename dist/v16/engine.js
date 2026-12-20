@@ -93,7 +93,7 @@
     }
     return choices.sort((a,b)=>a.distance-b.distance);
   }
-  function schedule(p,teachers=[],bookings=[],leadId='') {
+  function schedule(p,teachers=[],bookings=[],leadId='',probe=false) {
     const out={lessons:[],weeks:[],issues:[],missing:0,deficit:0,alternatives:[],leadTeacher:''};
     const {issues,weeks,lessons,alternatives}=out;
     if (!p?.topics?.length || !Array.isArray(p.topics)) {
@@ -120,7 +120,7 @@
       issues.push('Проверьте профиль нагрузки и часы каждой недели.');
     if(p.breaks!=null&&(!Array.isArray(p.breaks)||p.breaks.length>730||!p.breaks.every(validDate))) issues.push('Проверьте даты перерывов.');
     const windows=[...(Array.isArray(p.slots)?p.slots:[]),...(Array.isArray(p.reserve)?p.reserve:[])];
-    if(!Array.isArray(p.slots)||!p.slots.length) issues.push('Выберите основные часы на календаре.');
+    if(!Array.isArray(p.slots)) issues.push('Выберите основные часы на календаре.');
     if((p.reserve!=null&&!Array.isArray(p.reserve))||windows.length>168||!windows.every(allowedSlot)||new Set(windows).size!==windows.length)
       issues.push('Основные и резервные слоты не должны пересекаться.');
     if (issues.length) return out;
@@ -159,6 +159,13 @@
         cursor--;
       }
     }
+    // A zero cursor means the ordered units can fit before the deadline. A
+    // preview probe needs no identifiers, calendar mutations or teacher search.
+    if(probe) return cursor===0;
+    const windowsTotal=available.reduce((n,list,i)=>n+Math.min(list.length,weeks[i].capacity),0);
+    const liveTotal=units.filter(x=>x.live).length;
+    out.fit={capacity,windows:windowsTotal,shortfall:Math.max(0,units.length-capacity),
+      windowShortfall:Math.max(0,liveTotal-windowsTotal)};
     const previous=bookings.filter(b=>!leadId||b.leadId!==leadId);
     const busy=busyKeys(previous), load=new Map();
     let consumed=0,sumCapacity=0;
@@ -230,14 +237,23 @@
     out.deficit=unassigned.filter(x=>!x.teacherId).length;
     out.leadTeacher=(p.preferred && load.has(p.preferred) ? p.preferred : [...load].sort((a,b)=>b[1]-a[1])[0]?.[0]) || '';
     if(out.missing) {
-      issues.push('Осталось распределить '+out.missing+' ч из '+units.length+' ч.');
-      const live=units.slice(consumed).filter(u=>u.live).length;
-      if(live) alternatives.push('Добавьте основные слоты для '+live+' ч с преподавателем или согласуйте часть резерва.');
-      if(capacity<units.length) alternatives.push('Увеличьте нагрузку на '+Math.ceil((units.length-capacity)/weeks.length)+' ч в неделю.');
-      const extra=Math.max(1,Math.ceil(out.missing/p.weekly),Math.ceil(live/p.slots.length));
-      alternatives.push('Проверьте более поздний срок, например до '+H.date(p.end,7*extra)+'.');
+      // A shortage in the weekly budget is independent of the number of
+      // unallocated live lessons. Never silently consume backup windows.
+      if(out.fit.shortfall) {
+        issues.push('До срока не хватает '+out.fit.shortfall+' ч нагрузки.');
+        alternatives.push('До '+p.end+' помещается '+capacity+' из '+units.length+' ч.'+
+          (p.curve==='manual'?' Измените часы вручную или продлите срок.':' Измените срок или часы в неделю.'));
+      } else if(!p.slots.length) {
+        issues.push('Выберите основные часы на календаре.');
+      } else if(out.fit.windowShortfall) {
+        issues.push('Не хватает окон для занятий · '+out.fit.windowShortfall+' ч.');
+        alternatives.push('Доступно '+windowsTotal+' из '+liveTotal+' ч с преподавателем. Выберите дополнительные часы или продлите срок.');
+      } else {
+        issues.push('Не удаётся сохранить порядок тем.');
+        alternatives.push('Перераспределите основные окна между неделями или продлите срок.');
+      }
     }
-    if(out.deficit) {
+    if(out.deficit && !out.missing) {
       const first=unassigned.find(x=>!x.teacherId), topic=p.topics.find(t=>t.id===first.topicId);
       const options=optionsFor(p,topic,teachers,previous,lessons,first.date,first.hour);
       if(options.length) alternatives.push(...options.slice(0,3).map(opt=>topic.name+' · '+fullTime(opt.date,opt.hour)+' · '+opt.name));
@@ -245,6 +261,46 @@
     }
     return out;
   }
+
+  // Only offer changes which actually accommodate every topic in the chosen
+  // windows. Rerun the full teacher assignment for each displayed option.
+  // Options change one constraint, never a slot, reserve or an existing plan.
+  H.scheduleChoices=(p,r,teachers=[],bookings=[],leadId='')=>{
+    if(!r.missing || !r.fit || !p.slots.length || p.start<H.today()) return [];
+    const list=[], n=r.weeks.length, total=H.sum(p.topics,'hours'), live=H.sum(p.topics,'live');
+    function preview(q,kind) {
+      if(schedule(q,[],[],'',true)!==true) return false;
+      const result=schedule(q,teachers,bookings,leadId);
+      if(result.missing||result.issues.length) return false;
+      list.push({kind,end:q.end,weekly:q.weekly,weeks:result.weeks.length,
+        reserve:H.sum(result.weeks,'reserve'),live,self:total-live,deficit:result.deficit,
+        leadConflict:!!q.preferred&&q.preferred!==result.leadTeacher,
+        peak:Math.max(...result.weeks.map(w=>w.hours))});
+      return true;
+    }
+    // Lower bounds avoid walking every week for a long course. Later probes
+    // are capped to keep a pathological plan responsive while editing.
+    const minWeeks=Math.max(n+1,Math.ceil(live/p.slots.length),
+      p.curve==='manual'?n+Math.ceil(r.fit.shortfall/p.weekly):Math.ceil(total/p.weekly));
+    const limit=Math.ceil(Math.min(730,countDays(p.start,'2099-12-31'))/7);
+    for(let weeks=minWeeks,i=0;weeks<=limit && i<12;i++) {
+      const end=H.date(p.start,Math.min(weeks*7,730,countDays(p.start,'2099-12-31'))-1);
+      const manual=p.curve==='manual'?Array.from({length:weeks},(_,j)=>p.manual[j]??p.weekly):p.manual;
+      if(preview({...p,end,manual},'end')||weeks===limit) break;
+      weeks=Math.min(limit,weeks+(i<6?1:2**(i-5)));
+    }
+    // If the actual live windows are insufficient, a higher weekly ceiling
+    // cannot fix the plan. Check this separately from teacher availability.
+    if(r.fit.shortfall && p.curve!=='manual' && n*p.slots.length>=live) {
+      const active=r.weeks.filter(w=>w.days).length;
+      const first=Math.max(p.weekly+1,Math.ceil(total/active));
+      for(let weekly=first;weekly<=84 && weekly<first+8;weekly++) {
+        if(preview({...p,weekly},'weekly')) break;
+      }
+    }
+    return list;
+  };
+
   // Preview and validate the exact same amendment on both sides.
   // The original lessons, weekly deadlines and progress are never regenerated.
   H.reserveWindows=l=>{

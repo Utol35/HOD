@@ -322,3 +322,92 @@ console.log('Расширение через резерв · согласия, �
   assert.equal(req.status,'approved');
   assert.ok(U.schedule(l).includes(req.name));
 }
+
+// v17: distinguish budget limits from actual windows and staff. Freeze the
+// reference date only for this example from the December interview.
+{
+  const originalTime=H.time,originalToday=H.today;
+  try {
+    H.time=()=> '2026-12-20T11:00';
+    H.today=()=> '2026-12-20';
+    const input={...plan,start:'2026-12-21',end:'2027-01-31',weekly:6,
+      slots:['1-18','3-18'],reserve:['5-11']};
+    const staff=[{...teachers[0],slots:[...input.slots],name:'Дарья <script>'}];
+    const before=structuredClone(input);
+    const r=H.schedule(input,staff);
+    assert.deepEqual(r.fit,{capacity:36,windows:12,shortfall:12,windowShortfall:0});
+    assert.equal(r.missing,12);
+    assert.ok(!r.alternatives.some(x=>/слот|резерв|окн/.test(x)));
+    const choices=H.scheduleChoices(input,r,staff);
+    assert.deepEqual(choices.map(c=>[c.kind,c.end,c.weeks,c.weekly,c.live,c.self,c.reserve,c.deficit]),[
+      ['end','2027-02-14',8,6,12,36,8,0],['weekly','2027-01-31',6,8,12,36,6,0]
+    ]);
+    assert.deepEqual(before,input);
+    for (const c of choices) {
+      const q={...input,weekly:c.weekly,end:c.end};
+      const ready=H.schedule(q,staff);
+      reconcile(q,ready);
+      assert.equal(ready.issues.length,0);
+      assert.equal(ready.missing,0);
+      assert.equal(sum(ready.weeks,'live'),12);
+      assert.equal(sum(ready.weeks,'self'),36);
+      assert.equal(sum(ready.weeks,'reserve'),c.reserve);
+      assert.deepEqual(H.scheduleChoices(q,ready,staff),[]);
+      const prior=U.s;U.s={teachers:staff};
+      const output=U.planWindows(q,ready);
+      assert.match(output,/Вт 18:00/);assert.match(output,/Чт 18:00/);assert.match(output,/Сб 11:00/);
+      assert.doesNotMatch(output,/<script>|undefined|NaN/);
+      assert.equal((output.match(/<li>/g)||[]).length,ready.lessons.length);
+      U.s=prior;
+    }
+    const constrained={...input,weekly:8,slots:['1-18']};
+    const shortage=H.schedule(constrained,staff);
+    assert.equal(shortage.fit.shortfall,0);
+    assert.equal(shortage.fit.windowShortfall,6);
+    const longer=H.scheduleChoices(constrained,shortage,staff);
+    assert.deepEqual(longer.map(c=>c.kind),['end']);
+    assert.equal(longer[0].weeks,12);
+    const vacant=H.schedule({...input,slots:[]},staff);
+    assert.equal(vacant.missing,48);assert.equal(sum(vacant.weeks,'hours'),0);
+    const empty=H.schedule({...input,weekly:8},[]);
+    assert.equal(empty.missing,0);assert.equal(empty.deficit,12);
+    assert.ok(U.planWindows(input,empty).includes('Нет преподавателя на 12 ч'));
+    assert.ok(H.scheduleChoices(input,r,[]).every(c=>c.deficit===12));
+    const holidays={...input,breaks:Array.from({length:7},(_,i)=>date(input.start,i))};
+    const shifted=H.scheduleChoices(holidays,H.schedule(holidays,staff),staff);
+    assert.equal(shifted.length,1);
+    assert.equal(shifted[0].weeks,9);
+    assert.equal(shifted[0].reserve,8);
+    for(const curve of ['flat','up','down','wave','adapt','exam','manual']){
+      const q={...input,curve,manual:[6,4,6,0,3,6]};
+      const current=H.schedule(q,staff);
+      const options=H.scheduleChoices(q,current,staff);
+      assert.ok(options.length>=1,curve);
+      for(const option of options) {
+        const {end,weekly,weeks}=option;
+        const candidate={...q,end,weekly,manual:Array.from({length:weeks},(_,i)=>q.manual[i]??weekly)};
+        const result=H.schedule(candidate,staff);
+        reconcile(candidate,result);
+        assert.equal(result.missing,0);
+        assert.equal(result.deficit,0);
+        assert.equal(sum(result.weeks,'reserve'),option.reserve);
+      }
+    }
+  } finally {
+    H.time=originalTime; H.today=originalToday;
+  }
+}
+console.log('v17 · лимит, доступные окна, команда, два варианта расписания, семь профилей и сводка для семьи — OK');
+
+// A downward correction in a partially filled week must feed through to the
+// projection. Project only subsequent weeks, excluding reserve from both totals.
+{
+  const {l}=fixture();
+  l.selfStudy[0].hours=1;
+  assert.match(U.scheduleChart(l.plan,l,l),/Прогноз к сроку · 6 ч/);
+  l.selfStudy[0].hours=0;
+  const html=U.scheduleChart(l.plan,l,l);
+  assert.match(html,/Прогноз к сроку · 5 ч/);
+  assert.match(html,/Пройдено <b>1 из 6 ч/);
+  assert.equal(l.lessons.filter(x=>x.done).length,1);
+}

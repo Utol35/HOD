@@ -41,7 +41,7 @@
     const weeks=Math.max(1,Math.ceil(sum(topics)/weekly),Math.ceil(sum(topics,'live')/4))+(d.priority==='К экзамену'?1:0);
     return {programId:p.id,name:p.name,version:p.version,topics,credited,start:H.date(H.today(),1),end:H.date(H.today(),7*weeks),
       weekly,curve:d.priority==='К экзамену'?'exam':'flat',manual:[],breaks:[],
-      slots:['0-17','1-17','2-17','3-17'],reserve:['4-17','5-13'],preferred:''};
+      slots:[],reserve:[],preferred:''};
   }
 
   // Serialize saves so a slow chat reply cannot overwrite a newer calendar.
@@ -61,13 +61,13 @@
     const m=d;
     clearTimeout(m.timer);
     const {id,goal,interests,parents,child,priority,programId,plan,step,calculated}=m;
-    const payload={type:type||(plan?'plan':'goal'),leadId:id,goal,interests,parents,child,priority,programId,step,calculated,
+    const payload={resolveTiming:!!m.resolveTiming,type:type||(plan?'plan':'goal'),leadId:id,goal,interests,parents,child,priority,programId,step,calculated,
       plan:!plan?null:{...plan,topics:plan.topics.map(({id,hours,extra,description})=>({id,hours,extra,description}))}};
     const seq=++m.seq;
     m.saved=false; m.error=false;
     try {
       await enqueue(structuredClone(payload));
-      if (m.seq===seq) m.saved=true;
+      if (m.seq===seq) {m.saved=true; m.resolveTiming=false;}
       return true;
     } catch {
       if (m.seq===seq) m.error=true;
@@ -85,6 +85,38 @@
     return rows.map(m=>`<div class="iv-bubble ${m.role==='admin'?'mine':''}">
       <strong>${m.role==='admin'?'Администратор':icon('sparkles',15)+' ХОД'}</strong><p>${esc(m.text)}</p></div>`).join('');
   }
+  function hintFor(l) {
+    return d.writable && !d.resolveTiming && l.timingHint?.version===17 ? l.timingHint : null;
+  }
+  function hoursLine(keys) {
+    return [...keys].sort((a,b)=>a.localeCompare(b,'en',{numeric:true})).map(k=>{
+      const [day,hour]=k.split('-');
+      return days[day]+' '+hour.padStart(2,'0')+':00';
+    }).join(' · ')||'нет';
+  }
+  function hintCount(h) {
+    return h ? h.slots.length+h.reserve.length+Number(!!h.weekly)+Number(!!h.clearReserve) : 0;
+  }
+  function combine(p,h,merge) {
+    const reset=!merge && (h.slots.length||h.reserve.length);
+    const slots=reset?[]:p.slots.filter(k=>!h.reserve.includes(k));
+    const reserve=reset||h.clearReserve?[]:p.reserve.filter(k=>!h.slots.includes(k));
+    return {slots:[...new Set([...slots,...h.slots])],reserve:[...new Set([...reserve,...h.reserve])],weekly:h.weekly||p.weekly};
+  }
+  function proposal(p,h) {
+    const replacing=(h.slots.length||h.reserve.length)&&(p.slots.length||p.reserve.length);
+    const next=combine(p,h,false);
+    const show=(label,obj)=>`<div><b>${label}</b><br>Основные · ${hoursLine(obj.slots)}<br>Резерв · ${hoursLine(obj.reserve)}</div>`;
+    const buttons=h.question?'':replacing?
+      button('useTimes','Дополнить','merge','btn primary sm')+button('useTimes','Заменить окна','replace','btn sm'):
+      button('useTimes','Применить к плану','','btn primary sm');
+    return `<div class="iv-proposal">
+      ${h.question?`<b>Уточните время в чате</b>`:replacing?
+        show('Сейчас',p)+show('При дополнении',combine(p,h,true))+show('При замене',next):show('Предложение · МСК',next)}
+      ${h.weekly?'<b>Нагрузка · '+(p.curve==='manual'?'вместо ручного плана ':p.weekly!==h.weekly?p.weekly+' → ':'')+h.weekly+' ч в неделю</b>':''}
+      <div class="row">${buttons}${button('dismissTimes','Отклонить','','btn sm')}</div>
+    </div>`;
+  }
   // Interactive controls are also offered within the shared conversation.
   function chatWidget(l) {
     if (!d.writable) return '';
@@ -94,28 +126,28 @@
       const choice=U.programs().find(x=>x.id===l.suggestion);
       return '<div class="iv-tools">'+
         (choice && d.programId!==choice.id?button('choose',icon('sparkles',15)+' '+esc(choice.name),choice.id,'btn sm'):'')+
-        (last?button('asGoal','Записать как цель','','btn sm'):button('prompt','Начинаем с нуля','Начинаем с нуля, пока ищем цель.','btn sm')+
+        (last&&hintFor(l)?'<small>Условия сохранены для шага «Расписание»</small>':last?button('asGoal','Записать как цель','','btn sm'):button('prompt','Начинаем с нуля','Начинаем с нуля, пока ищем цель.','btn sm')+
           button('prompt','Есть опыт','Уже есть опыт. Хочется научиться ','btn sm'))+'</div>';
     }
     if (d.step===1) return '<div class="iv-tools">'+button('catalog',icon('plus',15)+' В основные',0,'btn sm')+
       button('catalog',icon('plus',15)+' В дополнительные',1,'btn sm')+'</div>';
-    const hint=l.timingHint;
-    const times=hint?.slots.map(k=>{const [day,hour]=k.split('-');return days[day]+' '+hour+':00'})||[];
-    const same=hint && (!hint.weekly||p.weekly===hint.weekly) && (!hint.slots.length ||
-      (hint.slots.every(k=>p.slots.includes(k)) && hint.slots.length===p.slots.length));
-    if(hint && !same && times.length<=15) {
-      const proposal=times.concat(hint.weekly?[hint.weekly+' ч в неделю']:[]).join(' · ');
-      return '<div class="iv-tools"><small>Из ответов · '+esc(proposal)+'</small>'+
-        button('useTimes','Применить к плану','','btn sm')+'</div>';
-    }
+    const hint=hintFor(l);
+    if (hint) return proposal(p,hint);
     return '<div class="iv-tools"><small>Для подбора времени напишите, например, «Вт и чт в 18, 6 ч в неделю».</small></div>';
   }
   function scrollChat() {
     const box=document.querySelector('.iv-thread');
     if (box) box.scrollTop=box.scrollHeight;
   }
+  function restoreScroll() {
+    if (d.returnY!=null) globalThis.scrollTo?.(0,d.returnY);
+    d.returnY=null;
+  }
   function chat(l) {
-    return `<aside class="glass iv-chat">
+    const hint=hintFor(l);
+    return `<aside class="glass iv-chat ${d.chatOpen?'expanded':''}">
+      <button class="iv-toggle" type="button" data-iv="toggleChat" aria-expanded="${!!d.chatOpen}"><b>${icon('sparkles',16)} Общий чат</b>
+        <span>${d.chatOpen?'Свернуть':hint?.question?'Уточните время':hint?'Правки · '+hintCount(hint):'Открыть'} ${icon('chevron',15)}</span></button>
       <div class="between"><h3>Общий чат</h3><span class="muted small">${icon('eye',16)} Для всех</span></div>
       <div class="iv-thread" aria-live="polite">${transcript(l)}${chatWidget(l)}</div>
       ${d.writable?`<form class="iv-compose"><textarea maxlength="1000" rows="2" aria-label="Ответ ученика" placeholder="Запишите ответ…">${esc(d.chat)}</textarea>
@@ -199,6 +231,9 @@
     d.plan.topics=ordered;
     normalize();
   }
+  function matchesTargets() {
+    return !!d.plan && !dependencyWarning() && splitHours().every(g=>g.hours===g.target);
+  }
   function calculator() {
     const g=splitHours(), p=d.plan, issue=dependencyWarning();
     const difference=sum(g,'target')-sum(g);
@@ -212,8 +247,8 @@
       <details class="iv-holiday"><summary>Виды работы</summary><div class="iv-facts">
         ${H.workTypes.map((name,i)=>'<span>'+esc(name)+'</span><b>'+p.topics.reduce((n,t)=>n+t.parts[i],0)+' ч</b>').join('')}
       </div></details>
-      ${d.writable?button('recalc',icon('refresh',16)+' Пересчитать','','btn primary',!!issue):''}
-      ${issue?`<div class="iv-warn stack"><p>${esc(issue)}</p>${p.topics.some(t=>!t.extra) && d.writable?button('repair','Проверить порядок','','btn sm'):''}</div>`:d.calculated?'<span class="tag green">Часы согласованы</span>':'<small class="muted">Уточните объём и пересчитайте часы перед выбором расписания.</small>'}
+      ${d.writable?button('recalc',icon('refresh',16)+' Пересчитать','','btn'+(d.calculated?'':' primary'),!!issue||d.calculated):''}
+      ${issue?`<div class="iv-warn stack"><p>${esc(issue)}</p>${p.topics.some(t=>!t.extra) && d.writable?button('repair','Проверить порядок','','btn sm'):''}</div>`:'<small class="iv-target-status">'+(d.calculated?'Часы совпадают. Можно выбирать расписание.':'Пересчитайте изменённые часы.')+'</small>'}
       </section>`;
   }
   function topicsForm() {
@@ -308,11 +343,29 @@
       <div class="iv-off">${p.breaks.map(day=>button('include',U.fmt(day)+' '+icon('x',12),day,'tag')).join('')}</div>
     </details>`;
   }
-  function schedule(p) {
+  function schedule(p,preview=false) {
     const l=lead(), teachers=U.s.teachers||[];
     if (!d.writable && l.weeks?.length) return {weeks:l.weeks,lessons:l.lessons,leadTeacher:l.leadTeacher,issues:[],alternatives:[],deficit:l.lessons.filter(x=>!x.reserve&&!x.teacherId).length,missing:0};
     const bookings=U.s.leads.filter(x=>x.id!==l.id&&x.status!=='lost').flatMap(x=>x.lessons||[]);
-    return H.schedule(p,d.writable?teachers:[],bookings,l.id);
+    const result=H.schedule(p,d.writable?teachers:[],bookings,l.id);
+    if(preview && d.writable) d.choices=H.scheduleChoices(p,result,teachers,bookings,l.id);
+    return result;
+  }
+  function variations(p) {
+    if(!d.writable || !d.choices?.length) return '';
+    return `<div class="hs-choices">
+      <h3>Как уложиться в план</h3>
+      ${d.choices.map((q,i)=>{
+        const title=q.kind==='end'?'Продлить до '+U.fmt(q.end):'Сохранить срок';
+        const rhythm=p.curve==='manual'?'вручную':p.curve==='flat'?'по '+q.weekly+' ч':'до '+q.peak+' ч';
+        const issue=q.leadConflict?'Согласуйте другого ведущего':q.deficit?'Нет преподавателя на '+q.deficit+' ч':'';
+        return button('choice',`<span>${esc(title)} ${icon('chevron',15)}</span>
+          <strong>${q.weeks} нед. · ${rhythm}</strong>
+          <small>${q.live} ч занятий · ${q.self} ч самостоятельно · ${q.reserve} ч резерва</small>
+          ${issue?`<small class="hs-conflict">${issue}</small>`:''}`,i,'hs-choice');
+      }).join('')}
+      <small class="muted">Выберите вариант для пересчёта. Дни и время сохранятся.</small>
+    </div>`;
   }
   function summary(p,r) {
     const count=sum(p.topics), live=sum(p.topics,'live'), spare=sum(r.weeks,'reserve');
@@ -320,24 +373,34 @@
     const staff=U.s.teachers||[];
     const team=staff.filter(t=>assigned.some(x=>x.teacherId===t.id));
     const teachers=staff.filter(t=>p.topics.some(topic=>t.programs?.includes(topic.programId)));
-    const deficit=d.writable && r.deficit;
+    const deficit=d.writable && r.deficit && !r.missing;
+    const planned=sum(r.weeks);
+    const status=r.fit?.shortfall?'Лимит превышен':!p.slots.length?'Нужны часы':r.missing?'Осталось '+r.missing+' ч':r.issues.length?'Проверьте план':deficit?'Нужен преподаватель':'Всё в плане';
     return `<div class="iv-side stack">
-      <div class="iv-advice stack"><div class="between"><h3>Баланс часов</h3><span class="tag ${r.missing||r.issues.length?'amber':'green'}">${r.missing?'Осталось '+r.missing+' ч':r.issues.length?'Проверьте план':'Всё в плане'}</span></div>
-        <div class="iv-summary"><b>${count-r.missing} из ${count} ч</b><span class="muted small">${r.weeks.length} нед.</span></div>
-        <div class="iv-meter"><i style="width:${100*sum(r.weeks,'live')/count}%"></i><i style="width:${100*sum(r.weeks,'self')/count}%"></i></div>
+      <div class="iv-advice stack"><div class="between"><h3>Баланс часов</h3><span class="tag ${r.missing||r.issues.length||deficit?'amber':'green'}">${status}</span></div>
+        <div class="iv-summary"><b>${planned} из ${count} ч</b><span class="muted small">${r.weeks.length} нед.</span></div>
+        <div class="iv-meter"><i style="width:${100*sum(r.weeks,'live')/(count||1)}%"></i><i style="width:${100*sum(r.weeks,'self')/(count||1)}%"></i></div>
         <div class="iv-facts">
           <span>С преподавателем</span><b>${sum(r.weeks,'live')} / ${live} ч</b>
           <span>Самостоятельно</span><b>${sum(r.weeks,'self')} / ${count-live} ч</b>
           <span>Резерв сверх плана</span><b>+${spare} ч</b>
         </div>
-        <small class="muted">Самостоятельная работа без привязки к часу. Срок — конец учебной недели.</small></div>
-      ${r.issues.length||deficit?`<div class="iv-warn stack">
+        <small class="muted">Самостоятельные задания выполняются до конца недели.</small></div>
+      ${r.issues.length?`<div class="iv-warn stack">
         ${r.issues.map(x=>'<b>'+esc(x)+'</b>').join('')}
-        ${deficit?'<b>Нет преподавателя на '+r.deficit+' ч</b>':''}
-        ${d.writable?r.alternatives.map(x=>'<span>'+esc(x)+'</span>').join(''):''}
-        ${r.missing&&H.date(p.end,7)<=H.date(p.start,729)?button('extend','Добавить неделю','','btn sm'):''}
+        ${d.writable && r.fit?.shortfall?`<span>При текущей нагрузке до ${U.fmt(p.end)} помещается ${r.fit.capacity} из ${count} ч.</span>`:''}
+        ${d.writable && !d.choices?.length && !r.fit?.shortfall?r.alternatives.map(x=>'<span>'+esc(x)+'</span>').join(''):''}
+        ${d.writable && r.fit?.shortfall && !d.choices?.length?'<span>'+(p.curve==='manual'?'Измените часы по неделям или срок.':'Измените срок или недельную нагрузку.')+'</span>':''}
+        ${d.writable && r.fit?.shortfall && !p.slots.length?'<span>Для расчёта вариантов отметьте основные часы.</span>':''}
+        ${d.writable && r.fit?.windowShortfall && !r.fit.shortfall && p.slots.length && d.choices?.length?`<span>Доступно ${r.fit.windows} из ${live} ч с преподавателем. Отметьте дополнительные часы или продлите срок.</span>`:''}
       </div>`:''}
-      ${d.writable && p.slots.length?`<div class="iv-block">
+      ${variations(p)}
+      ${deficit?`<div class="iv-warn stack">
+        <b>Нет преподавателя на ${r.deficit} ч</b>
+        <span>Часы распределены. Согласуйте замену или другое время отдельно.</span>
+        ${r.alternatives.map(x=>'<span>'+esc(x)+'</span>').join('')}
+      </div>`:''}
+      ${d.writable && p.slots.length && !r.missing?`<div class="iv-block">
         <label>Ведущий преподаватель<select data-iv-field="preferred"><option value="">Подобрать автоматически</option>
           ${teachers.map(t=>'<option value="'+esc(t.id)+'"'+(p.preferred===t.id?' selected':'')+'>'+esc(t.name)+'</option>').join('')}</select></label>
         ${p.preferred && r.leadTeacher!==p.preferred?'<span class="iv-warn">Выбранный преподаватель недоступен. Согласуйте замену.</span>':''}
@@ -348,25 +411,32 @@
     </div>`;
   }
   function timingForm() {
-    const p=d.plan, r=schedule(p);
+    const p=d.plan, r=schedule(p,true);
     if (d.writable && (p.start<H.today() || r.lessons.some(x=>x.date===H.today() && x.hour<=Number(H.time().slice(11,13)))))
       r.issues.push('Часть окон уже прошла. Выберите более поздний старт или исключите прошедшее время.');
     const bad=r.issues.length || r.missing || p.start<H.today() || (p.preferred && p.preferred!==r.leadTeacher);
     d.blocked=!!bad;
+    const planned=sum(r.weeks), total=sum(p.topics);
+    d.footerStatus=planned+' / '+total+' ч · резерв '+sum(r.weeks,'reserve')+' ч';
+    d.reason=bad?(r.issues[0]||'Согласуйте другого ведущего.'):r.deficit?'Нет преподавателя на '+r.deficit+' ч':'';
     return `<div class="iv-section">
       <div class="between"><h2>Ритм занятий</h2><span class="tag">${esc(p.name)}</span></div>
       ${loadControls(p)}
       <p class="muted small">Отметьте все удобные часы. В план попадут только нужные для программы занятия. Резерв останется свободным для переноса или повторения.</p>
       <div class="iv-columns iv-layout">${picker(p)}${summary(p,r)}</div>
-      ${r.weeks.length&&U.scheduleChart?U.scheduleChart(p,r):''}
-      ${r.weeks.length?`<details class="iv-holiday"><summary>Проверить недели · ${r.weeks.length}</summary><div class="iv-weeks">
+      ${r.weeks.length&&p.slots.length&&U.scheduleChart?U.scheduleChart(p,r):''}
+      ${r.weeks.length&&p.slots.length?`<details class="iv-holiday"><summary>Проверить недели · ${r.weeks.length}</summary><div class="iv-weeks">
         <table><thead><tr><th>Неделя</th><th>Занятия</th><th>Самост.</th><th>Резерв</th><th>План / лимит</th><th>Свободно</th></tr></thead><tbody>
         ${r.weeks.map(w=>`<tr><td>${U.fmt(w.start)} — ${U.fmt(w.end)}</td><td>${w.live} ч</td><td>${w.self} ч</td><td>${w.reserve} ч</td><td>${w.hours} / ${w.capacity} ч</td><td>${w.capacity-w.hours} ч</td></tr>`).join('')}</tbody></table></div></details>`:''}
     </div>`;
   }
   function page() {
     const l=lead();
+    if (d.step===1) d.calculated=matchesTargets();
     const screen=[goalForm,topicsForm,timingForm][d.step]();
+    const pending=d.step===2 && hintFor(l);
+    const status=d.step===2?d.footerStatus:d.step===1?sum(d.plan.topics)+' ч в программе':'';
+    const reason=d.step===1&&!d.calculated?(dependencyWarning()||'Пересчитайте изменённые часы.'):pending?'Проверьте правки в чате.':d.step===2?d.reason:'';
     const label=['К программе','К расписанию','Завершить интервью'][d.step];
     return `<div class="iv-nav">${['Цель','Программа','Расписание'].map((name,i)=>
       button('step','<span>'+(i<d.step?icon('check',15):i+1)+'</span>'+name,i,i===d.step?'on':i<d.step?'past':'',
@@ -374,13 +444,14 @@
       <fieldset class="iv-fields"${disabled(!d.writable)}>${screen}</fieldset>
       ${d.writable?`<div class="between iv-next">
         ${d.step?button('step','Назад',d.step-1):'<span></span>'}
-        <div class="row"><small class="iv-save muted"></small>${button('step',label,d.step+1,'btn primary',d.step===1&&!d.calculated||d.step===2&&d.blocked)}</div>
+        <div class="iv-foot-status" aria-live="polite"><b>${esc(status)}</b><small>${esc(reason)}</small><small class="iv-save muted"></small></div>
+        ${pending?button('openChat','К правкам','','btn primary'):button('step',label,d.step+1,'btn primary',d.step===1&&!d.calculated||d.step===2&&d.blocked)}
       </div>`:l.status==='offer'?'<p class="iv-advice">Предложение готово. Обсудите программу и расписание с администратором.</p>':'<p class="muted small">Изменения появятся на экране, когда администратор сохранит ответы.</p>'}`;
   }
   function repaint(withChat=false) {
     const body=document.querySelector('.iv-main');
     if (!body || U.page!=='interview') return;
-    if (withChat) {
+    if (withChat || hintFor(lead())) {
       document.querySelector('.iv-chat').outerHTML=chat(lead());
       scrollChat();
     }
@@ -393,7 +464,9 @@
     if (d && d.id!==l.id && U.s.org.id===d.org && !d.saved && d.writable && d.user===U.user.id && !d.busy) save();
     if (!writable || d?.id!==l.id || d.org!==U.s.org.id || d.user!==U.user.id || d.writable!==writable || (d.saved&&!d.busy&&d.step!==l.step&&l.step!=null)) {
       if (d?.timer) clearTimeout(d.timer);
+      const keepChat=d?.chatOpen&&d.id===l.id&&d.org===U.s.org.id&&d.user===U.user.id;
       d=session(l,writable);
+      d.chatOpen=!!keepChat;
       const topics=topicMap();
       if (d.plan && writable && (program()?.version!==d.plan.version || d.plan.topics.some(t=>!topics.has(t.id)))) {
         d.plan=null;
@@ -420,7 +493,7 @@
     p.topics=p.topics.map(t=>({...t,requires:(map.get(t.id)?.requires||t.requires).filter(r=>!p.credited.includes(r))}));
     p.topics.sort((a,b)=>Number(a.extra)-Number(b.extra));
     d.targets={};
-    d.calculated=false;
+    d.calculated=matchesTargets();
     changed(); repaint();
   }
   function addTopic(id,extra,repeat=false) {
@@ -519,6 +592,7 @@
     if (index>0 && (!program() || d.goal.trim().length<4)) return U.toast('Выберите программу и уточните цель');
     if (index>1 && (!d.calculated || dependencyWarning())) return U.toast('Проверьте состав программы и пересчитайте часы');
     if (index===1 && !d.plan) {d.plan=newPlan();d.stale=false;}
+    if (index===3 && hintFor(lead())) return U.toast('Проверьте правки из чата');
     if (index===3 && !confirmed) {
       const p=d.plan, r=schedule(p);
       if (r.issues.length || r.missing) return U.toast(r.issues[0]||'Проверьте доступные часы');
@@ -526,12 +600,18 @@
         <h3>${esc(p.name)} · ${sum(p.topics)} ч</h3><p>${esc(d.goal)}</p>
         <div class="iv-advice">${U.fmt(p.start)} — ${U.fmt(p.end)} · ${r.weeks.length} нед.<br>
         ${sum(r.weeks,'live')} ч с преподавателем, ${sum(r.weeks,'self')} ч самостоятельно и ${sum(r.weeks,'reserve')} ч в резерве.</div>
-        ${r.deficit?'<p class="iv-warn">Нужен преподаватель на '+r.deficit+' ч. Это предложение потребует дополнительного согласования.</p>':''}
+        ${U.planWindows(p,r)}
         <p class="small muted">После завершения интервью предложение и расписание сохранятся в карточке ученика.</p>
         ${button('finish','Сохранить предложение','','btn primary')}</div>`);
       return;
     }
     if (confirmed) U.close();
+    if (index===1) d.calculated=matchesTargets();
+    if (d.step!==index) {
+      d.chatOpen=false;
+      d.historyTop=null;
+      d.returnY=null;
+    }
     m.step=Math.min(index,2);
     m.busy=true;
     const panel=document.querySelector('.iv-body');
@@ -588,11 +668,17 @@
     if (k.startsWith('target')) {
       d.targets[k.at(-1)]=e.target.value;
       const g=splitHours();
-      d.calculated=false;
+      d.calculated=matchesTargets();
       document.querySelector('#iv-total').textContent=String(sum(g,'target'));
-      document.querySelector('.iv-balance').textContent='Изменение на '+(sum(g,'target')-sum(g))+' ч';
-      document.querySelector('.iv-calc .tag')?.remove();
-      document.querySelectorAll('[data-iv="step"][data-v="2"]').forEach(el=>el.disabled=true);
+      const reason=d.calculated?'':dependencyWarning()||'Пересчитайте изменённые часы.';
+      document.querySelector('.iv-balance').textContent=d.calculated?'Часы совпадают':'Изменение на '+(sum(g,'target')-sum(g))+' ч';
+      const tag=document.querySelector('.iv-target-status');
+      if(tag)tag.textContent=reason||'Можно выбирать расписание.';
+      document.querySelector('.iv-foot-status small').textContent=reason;
+      const rec=document.querySelector('[data-iv="recalc"]');
+      rec.disabled=d.calculated||!!dependencyWarning();
+      rec.classList.toggle('primary',!rec.disabled);
+      document.querySelectorAll('[data-iv="step"][data-v="2"]').forEach(el=>el.disabled=!d.calculated);
     }
   });
   document.addEventListener('change',e=>{
@@ -628,6 +714,22 @@
     const el=e.target.closest('[data-iv]');
     if (!el || U.page!=='interview' || !d || d.busy) return;
     const op=el.dataset.iv, v=el.dataset.v, p=d.plan;
+    if(op==='toggleChat'||op==='openChat'){
+      const thread=document.querySelector('.iv-thread');
+      if(d.chatOpen && thread) d.historyTop=thread.scrollTop;
+      d.chatOpen=op==='openChat'||!d.chatOpen;
+      const box=document.querySelector('.iv-chat');
+      if (box) box.outerHTML=chat(lead());
+      if(d.chatOpen && op==='toggleChat' && d.historyTop!=null) {
+        const current=document.querySelector('.iv-thread');
+        if(current) current.scrollTop=d.historyTop;
+      } else scrollChat();
+      if(op==='openChat' && globalThis.matchMedia?.('(max-width:1000px)').matches) {
+        d.returnY=globalThis.scrollY;
+        document.querySelector('.iv-chat')?.scrollIntoView({block:'center'});
+      } else if(!d.chatOpen) restoreScroll();
+      return;
+    }
     if (!d.writable) return;
     switch(op) {
       case 'step': return step(+v);
@@ -645,17 +747,30 @@
         field.focus();
         return;
       }
+      case 'choice': {
+        const picked=d.choices?.[+v];
+        if(!picked) return;
+        p.end=picked.end; p.weekly=picked.weekly;
+        syncWeeks(p);d.datesTouched=true;
+        U.toast('План обновлён');
+        break;
+      }
+      case 'dismissTimes':
       case 'useTimes': {
-        const hint=lead().timingHint;
-        if (hint.slots.length) {
-          p.slots=[...hint.slots];p.reserve=p.reserve.filter(k=>!p.slots.includes(k));
-          d.full=p.slots.some(k=>+k.split('-')[1]<8 || +k.split('-')[1]>21);
+        const hint=hintFor(lead());
+        if(!hint || !p || d.step!==2) return;
+        if(op==='useTimes') {
+          if(hint.question) return;
+          Object.assign(p,combine(p,hint,v==='merge'));
+          if(hint.weekly && p.curve==='manual') p.curve='flat';
+          d.full=[...p.slots,...p.reserve].some(k=>+k.split('-')[1]<8 || +k.split('-')[1]>21);
         }
-        if(hint.weekly) {
-          p.weekly=hint.weekly;
-          if(p.curve==='manual') p.curve='flat';
-        }
-        changed();return repaint(true);
+        d.resolveTiming=true;
+        d.chatOpen=false;
+        changed();repaint(true);
+        restoreScroll();
+        if (!await save()) U.toast('Не удалось сохранить изменения. Проверьте план и повторите попытку.');
+        return;
       }
       case 'catalog':return catalog(!!+v);
       case 'topic':return topicEditor(v);
