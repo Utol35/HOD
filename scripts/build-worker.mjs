@@ -58,6 +58,12 @@ runInNewContext(catalogSource, catalogContext, {timeout:1000, filename:'dist/cat
 const builtinSubjects = catalogContext.window.Catalog.subjects.map(({id, name, color}) => [id, {name, color}]);
 runInNewContext(profilesAsset, catalogContext, {timeout:1000, filename:'dist/profiles.js'});
 const crmProfiles = catalogContext.window.VektorProfiles.profiles.map(profile => [profile.id, profile]);
+const release = [
+  'dist/v16/core.js', 'dist/career-data.js', 'dist/v16/catalog.js', 'dist/v16/engine.js',
+  'dist/v16/recommend.js', 'dist/v16/learning.js',
+  ...['integrations16','templates16','offers16','schedule16','interview16','study16','demo16','release16'].map(n=>'worker/'+n+'.js'),
+];
+const code = await Promise.all(release.map(p=>readFile(join(root,p),'utf8')));
 await mkdir(join(dist, '.openai'), {recursive: true});
 await mkdir(server, {recursive: true});
 await Promise.all([
@@ -70,6 +76,10 @@ await Promise.all([
     profileSource,
     calendarSource,
     skillsSource,
+    'const H = (()=> {const window = globalThis;',
+    ...code.slice(0,6),
+    'return globalThis.H;})();',
+    ...code.slice(6),
   ].join('\n\n')),
   ...(manifestSource === null ? [] : [writeFile(join(dist, '.openai', 'hosting.json'), manifestSource)]),
   cp(join(root, 'drizzle'), join(dist, '.openai', 'drizzle'), {recursive: true}),

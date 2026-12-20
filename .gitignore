@@ -1,2 +1,7 @@
 /dist/.openai/
 /dist/server/
+
+/.openai/hosting.json
+.env*
+.dev.vars*
+node_modules/
