@@ -1,0 +1,10 @@
+{
+  "name": "hod",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-worker.mjs",
+    "dev": "node scripts/dev.mjs",
+    "test": "npm run build && node --test --test-concurrency=2 tests/*.mjs"
+  }
+}

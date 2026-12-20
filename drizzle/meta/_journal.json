@@ -57,6 +57,13 @@
       "when": 1795780620000,
       "tag": "0007_student_link",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797746400000,
+      "tag": "0008_hod_release",
+      "breakpoints": true
     }
   ]
 }

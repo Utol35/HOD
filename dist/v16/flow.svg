@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1080" preserveAspectRatio="none">
+<defs>
+ <linearGradient id="lav" x2=".93" y2=".55">
+  <stop stop-color="#fef9ff"/><stop offset=".26" stop-color="#c2a3ff"/><stop offset=".68" stop-color="#8596ff"/><stop offset=".91" stop-color="#bcfeff"/><stop offset="1" stop-color="white"/>
+ </linearGradient>
+ <linearGradient id="ice" x2=".2" y2="1">
+  <stop stop-color="#fff"/><stop offset=".11" stop-color="#dccaff"/><stop offset=".54" stop-color="#9b8af6"/><stop offset=".63" stop-color="#dbdcff"/><stop offset=".85" stop-color="#fff"/><stop offset="1" stop-color="#baa6ff"/>
+ </linearGradient>
+ <linearGradient id="blue" x2="1" y2=".3">
+  <stop stop-color="#90e8ff"/><stop offset=".18" stop-color="#fff"/><stop offset=".39" stop-color="#95acf9"/><stop offset=".68" stop-color="#9581ff"/><stop offset=".9" stop-color="#eccdff"/><stop offset="1" stop-color="white"/>
+ </linearGradient>
+ <filter id="mist" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="29"/></filter>
+ <filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="5"/></filter>
+ <path id="a" d="M-180 180 C170 390 374 -54 550 -149 C210 150 342 575 -180 690Z"/>
+ <path id="c" d="M347 1150 C539 768 1163 1030 1403 306 Q1507 -6 1850 -77 C1242 194 1981 1033 347 1150Z"/>
+</defs>
+<g opacity=".72">
+<use href="#a" fill="url(#lav)" filter="url(#mist)"/><use href="#a" fill="url(#ice)" fill-opacity=".48" stroke="#fffc" stroke-width="3"/>
+<path d="M-100 552C310 660 266 46 630 -160" fill="none" stroke="#8471f4" stroke-width="45" filter="url(#mist)"/>
+<path d="M-120 597 C359 563 164 168 616 -166" fill="none" stroke="white" stroke-opacity=".86" stroke-width="15" filter="url(#b)"/>
+<path d="M-100 575 C242 568 265 -2 518 -85 C208 165 370 637 -100 682Z" fill="url(#lav)" stroke="#fff" stroke-width="3"/>
+<use href="#c" fill="url(#blue)" filter="url(#mist)"/>
+<use href="#c" fill="url(#lav)" stroke="#fff" stroke-width="6"/>
+<path d="M230 1190 C660 911 1140 1233 1440 390 Q1575 38 1900 73 Q1511 33 1515 587 C1476 1005 1019 1008 230 1190Z" fill="url(#blue)" stroke="#ffffffe0" stroke-width="5"/>
+<path d="M360 1170 C753 915 1310 1070 1510 288 Q1582 36 1900 74" stroke="white" fill="none" stroke-width="37" filter="url(#mist)"/>
+<path d="M890 -160 C1150 237 1447 280 1880 -175" fill="none" stroke="url(#blue)" stroke-width="110" filter="url(#mist)" opacity=".6"/>
+<path d="M760 -210 C1250 255 1352 158 1815 -130 Q1380 647 760 -210" fill="url(#blue)" opacity=".6" stroke="#fff" stroke-width="4"/>
+</g></svg>

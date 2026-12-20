@@ -228,6 +228,9 @@ function assetResponse(request, path) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/api/hod") return hodApi(request,url,env);
+    if (url.pathname === "/" || url.pathname === "/index.html") return assetResponse(request, "/v16/dashboard.html");
+    if (url.pathname === "/v15") return assetResponse(request, "/index.html");
     if (url.pathname === '/api/browser-workspace') return workspace(request, url, env);
     if (url.pathname === '/api/admin-portal') return adminPortal(request, url, env);
     if (url.pathname === '/api/cabinet') return cabinetPortal(request, url, env);
