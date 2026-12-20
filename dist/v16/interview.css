@@ -176,3 +176,47 @@
  .iv-count{grid-template-columns:1fr 44px 54px;gap:6px}
  .iv-count span{font-size:12px}
 }
+
+/* v17 · the plan stays visible while editing individual slots. */
+.iv-root{--iv-panel:linear-gradient(135deg,#ffffffeb,#fcfcffca);--iv-pale:#f2f2ff;--iv-notice:#8a4f00}
+.iv-body .iv-main,.iv-body .iv-chat{background:linear-gradient(145deg,#ffffffd9,#f8f9ffc4)}
+.iv-body .iv-main{overflow:visible}
+.iv-body .iv-proposal{display:grid;gap:10px;font-size:14px;background:linear-gradient(135deg,#f6f3ff,#e9f7ff);border:1px solid #cfc9f4;border-radius:18px;padding:13px;color:var(--ink)}
+.iv-proposal b{color:#483497}
+.iv-proposal .row{display:flex;gap:6px;flex-wrap:wrap;align-items:stretch}
+.iv-proposal .btn{min-height:38px;font-size:13px;font-weight:700;padding:7px 10px;flex:1 1 auto}
+.iv-toggle{display:none}
+.iv-root .iv-next{position:sticky;bottom:max(10px,env(safe-area-inset-bottom));z-index:2;display:flex;gap:10px;align-items:center;flex-wrap:nowrap;padding:10px 12px;border-radius:20px;border:1px solid #fff;background:linear-gradient(120deg,#fffe,#f3f1fffa);box-shadow:0 6px 22px #46387918,0 -4px 14px #46387909;backdrop-filter:blur(20px)}
+.iv-root .iv-foot-status{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;font-size:13px;line-height:1.4}
+.iv-foot-status small:not(.iv-save){color:var(--iv-notice);font-weight:600}
+.iv-foot-status small:empty{display:none}
+.iv-root .iv-next>.btn{flex-shrink:0}
+.iv-root .iv-next>.btn:disabled{opacity:1;color:#56516f;background:#e2e1ef;box-shadow:none}
+.iv-root .iv-section :is(button,input,select,textarea){scroll-margin-block:85px 160px}
+.iv-root .iv-target-status{color:var(--green);font-weight:650}
+.iv-root .iv-calc:has(.primary) .iv-target-status{color:var(--iv-notice)}
+@container iv (max-width:520px){
+ .iv-root .iv-next{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 10px;padding:9px;margin-inline:-7px}
+ .iv-root .iv-foot-status{grid-row:1;grid-column:1/-1}
+ .iv-root .iv-foot-status small.iv-save{display:none}
+ .iv-root .iv-next>.btn{min-height:40px;padding:9px;font-size:13px}
+ .iv-root .iv-next>.btn.primary{grid-column:2}
+ .iv-root .iv-next:has(>span:empty)>.btn.primary{grid-column:1/-1}
+ .iv-root .iv-next>span:empty{display:none}
+}
+@media(max-width:1000px){
+ .iv-body .iv-chat{padding:9px 13px;border-radius:19px}
+ .iv-body .iv-chat>.between{display:none}
+ .iv-body .iv-chat:not(.expanded)>:not(.iv-toggle){display:none}
+ .iv-toggle,.iv-toggle b,.iv-toggle span{display:flex;align-items:center;gap:6px}
+ .iv-toggle{justify-content:space-between;min-height:34px;font-size:14px}
+ .iv-toggle span{font-size:13px;font-weight:700;color:var(--accent)}
+ .iv-toggle svg{flex-shrink:0}
+ .iv-toggle span svg{transform:rotate(90deg)}
+ .iv-chat.expanded .iv-toggle span svg{transform:rotate(-90deg)}
+ .iv-body .iv-thread{max-height:min(42dvh,360px)}
+ .iv-body .iv-thread>*{flex-shrink:0}
+ .iv-root .iv-head{padding:11px 14px}
+ .iv-root .iv-head .btn{min-height:36px;padding:6px 10px}
+ .iv-body .iv-nav{margin-bottom:16px}
+}

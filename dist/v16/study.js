@@ -30,56 +30,92 @@
     const owns = t=>teacher && summary.lectures.some(e=>e.teacherId===user.id && e.topicId===t.id);
     return {l,user,student,teacher,lead,active,topic,owns,admin:H.admin(user),...summary};
   }
-  function head(c) {
-    const {l,topics,completed,taught,hours,planned,topic,next,active,user,student,teacher,ready,lead}=c;
-    const passed = topics.filter(t=>completed.has(t.id)).length;
-    const pct = Math.min(100,Math.floor(hours*100/Math.max(planned,1)));
-    const cert = l.certificate;
-    const current = next && topic(next.topicId);
-    let aside;
-    if (cert) {
-      aside = '<span class="st-badge">'+icon('award',24)+'</span><h3>Сертификат ХОД</h3><p class="muted small">Результат подтвердил преподаватель · '+longDate(cert.at)+'</p>'+button('certificate','Открыть сертификат','','file','primary');
-    } else if (current) {
-      const options = H.studyChoices(l,next);
-      const canChoose = options.filter(x=>next.approved?.includes(x.topic.id));
-      const mine = teacher && next.teacherId===user.id;
-      const blocked = (current.requires||[]).filter(x=>!completed.has(x));
-      const canReport = !blocked.length || next.repeat;
-      const already = Date.now() >= Date.parse(next.date+'T00:00:00+03:00')+(next.hour+1)*3600000;
-      aside = '<div class="between">'+tag(next.repeat?'Повторение':'Ближайшее занятие')+
-        '<span class="small">'+when(next)+'</span></div><h3>'+esc(current.name)+'</h3><div class="row small muted">'+esc(mentor(next.teacherId))+
-        (next.chosen?tag('Тема выбрана','green'):'')+'</div>'+
-        (blocked.length && !next.repeat?'<p class="small">Сначала подтвердите навыки по темам «'+esc(blocked.map(id=>topic(id)?.name).join('», «'))+'».</p>':'')+
-        (active && !next.chosen && student && !canChoose.length?'<p class="small muted">Выбор темы откроется после согласования с преподавателем.</p>':'')+
-        '<div class="row">'+link(next.meeting,'Подключиться')+
-        (active && mine && options.length?button('approve',next.approved?.length?'Изменить выбор':'Предложить темы',next.id,'book'):'')+
-        (active && student && canChoose.length?button('choose','Выбрать тему',next.id,'check','primary'):'')+
-        (active && mine && canReport && (already || U.s.demo)?button('report','Итоги занятия',next.id,'edit','primary'):'')+
-        (mine && !already && !U.s.demo?'<span class="small muted">Отчёт откроется после занятия</span>':'')+
+  const submissionLabel = work=> {
+    const again = !!work.attempts.length;
+    if (work.kind==='final' && work.format==='Проект') return again?'Исправить проект':'Сдать проект';
+    return again?'Исправить работу':'Сдать работу';
+  };
+  function nextAction(c,final) {
+    const {l,teacher,active,student,next,topic,completed,user,ready,lead}=c;
+    const cert=l.certificate;
+    if (cert) return '<span class="st-badge">'+icon('award',24)+'</span><h3>Сертификат ХОД</h3>'+
+      '<p class="muted small">Результат подтвердил преподаватель · '+longDate(cert.at)+'</p>'+button('certificate','Открыть сертификат','','file','primary');
+    const current=next && topic(next.topicId);
+    if (current) {
+      const options=H.studyChoices(l,next);
+      const approved=options.filter(x=>next.approved?.includes(x.topic.id));
+      const mine=teacher && next.teacherId===user.id;
+      const blocked=next.repeat?[]:(current.requires||[]).filter(x=>!completed.has(x));
+      const waiting=!next.chosen && approved.length>1;
+      // Older plans might contain an approval for an alternative not yet moved
+      // into this slot. Only show an assignment when it matches the timetable.
+      const unsynced=next.approved?.length && (next.approved.length!==approved.length ||
+        (approved.length===1 && approved[0].topic.id!==current.id));
+      const approval=!next.chosen && !waiting && (unsynced || (!approved.length && (options.length>1 || (options.length===1&&blocked.length))));
+      const assigned=!blocked.length && !waiting && !approval && next.teacherId;
+      const canReport=active && mine && assigned;
+      const already=U.s.demo || Date.now()>=Date.parse(next.date+'T00:00:00+03:00')+(next.hour+1)*3600000;
+      const hint=waiting?(student?'Выберите одну из предложенных тем.':'Тему выбирает ученик. Дождитесь его решения.'):
+        approval?(mine?'Назначьте одну тему или предложите ученику несколько на выбор.':'Тему назначит преподаватель или предложит варианты на выбор.'):
+        blocked.length?'Сначала подтвердите навыки по темам «'+blocked.map(id=>topic(id)?.name).join('», «')+'».':
+        canReport&&!already?'Отчёт откроется после занятия.':'';
+      return '<div class="between">'+tag(next.repeat?'Повторение':'Ближайшее занятие')+'<span class="small">'+when(next)+'</span></div>'+
+        '<h3>'+esc(waiting?'На выбор · '+approved.length:current.name)+'</h3><div class="row small muted">'+esc(mentor(next.teacherId))+
+        (assigned?tag(next.chosen?'Тема выбрана':'Назначено','green'):'')+'</div>'+
+        (hint?'<p class="small">'+esc(hint)+'</p>':'')+'<div class="row">'+link(next.meeting,'Подключиться')+
+        (active && mine && (options.length>1 || (approval && options.length))?button('approve',next.approved?.length?'Изменить варианты':'Предложить темы',next.id,'book',approval?'primary':''):'')+
+        (active && student && waiting?button('choose','Выбрать тему',next.id,'check','primary'):'')+
+        (canReport && already?button('report','Итоги занятия',next.id,'edit','primary'):'')+
         (active && !next.teacherId?tag('Нет назначения','amber'):'')+'</div>';
-    } else {
-      const final = l.checks.find(x=>x.kind==='final');
-      aside = '<span class="st-badge">'+icon('award',22)+'</span><h3>Итоговая аттестация</h3>'+
-        '<p class="small muted">'+(final?statusText[final.status]:ready?'Обязательные темы подтверждены. Формат итоговой работы определяет ведущий преподаватель.':'До аттестации завершите занятия, отметьте самостоятельные часы и подтвердите обязательные темы.')+'</p>'+
-        (lead && active && ready && !final?button('final','Назначить работу','','plus','primary'):button('tab','К проверкам','checks','file'));
     }
+    const resubmit=final && ['assigned','revise'].includes(final.status);
+    const repeat=final && c.lectures.find(e=>e.repeat && e.checkId===final.id && !e.done);
+    const canSubmit=active && student && resubmit && !repeat && ready;
+    const canReview=active && lead && ready && final?.status==='submitted' && final.teacherId===user.id;
+    const last=final?.attempts.at(-1);
+    const hint=!ready?(c.selfRemaining?'Осталось отметить '+c.selfRemaining+' ч самостоятельной работы.':'Подтвердите обязательные навыки и завершите все проверки тем.'):
+      !final?'Обязательные темы подтверждены. Формат итоговой работы определяет ведущий преподаватель.':
+      resubmit?'Сдать до '+longDate(final.deadline)+' · '+mentor(final.teacherId):'Решение принимает '+mentor(final.teacherId)+'.';
+    const action=!ready && c.selfRemaining?button('tab','Перейти к часам','weeks','clock'):
+      state.tab==='checks'?'':
+      canSubmit?button('submit',submissionLabel(final),final.id,'edit','primary'):
+      canReview?button('review','Проверить ответ',final.id,'check','primary'):
+      lead && active && ready && !final?button('final','Назначить работу','','plus','primary'):button('tab','К проверкам','checks','file');
+    return '<div class="between"><span class="st-badge">'+icon('award',22)+'</span>'+
+      (final?tag(statusText[final.status],final.status==='revise'?'amber':''):'')+'</div>'+
+      '<h3>'+(final?esc(final.format):'Итоговая аттестация')+'</h3><p class="small muted">'+esc(hint)+'</p>'+
+      (resubmit&&last?.comment?'<div class="st-note small">'+esc(last.comment)+'</div>':'')+'<div class="row">'+action+'</div>';
+  }
+
+  function head(c) {
+    const {l,topics,completed,taught,hours,planned}=c;
+    const passed=topics.filter(t=>completed.has(t.id)).length;
+    const pct=Math.min(100,Math.floor(hours*100/Math.max(planned,1)));
+    const final=l.checks.find(x=>x.kind==='final');
+    const status=l.certificate?'Сертификат выдан':final?statusText[final.status]:c.ready?'Можно назначить':'Впереди';
     return '<div class="st-top"><section class="glass st-overview"><div class="between"><div class="row">'+tag(l.status==='done'?'Завершено':'Программа · v'+(l.plan.version||1),l.status==='done'?'green':'')+'<span class="small muted">'+fmt(l.plan.start)+' – '+fmt(l.plan.end)+'</span></div>'+schedule(l)+'</div>'+
-      '<div class="st-main"><div class="st-ring" style="--amount:'+pct+'%"><b>'+pct+'%</b></div><div class="st-title"><h2>'+esc(l.plan.name)+'</h2><span class="small">'+esc(l.name)+' · '+hours+' из '+planned+' ч</span><p class="small muted">'+esc(l.goal)+'</p></div></div>'+
-      '<div class="st-counts"><div><b>'+taught.length+' ч</b><span>С преподавателем</span></div><div><b>'+c.self+' ч</b><span>Самостоятельно</span></div><div><b>'+passed+' / '+topics.length+'</b><span>Темы освоены</span></div></div></section><section class="glass st-next">'+aside+'</section></div>';
+      '<div class="st-main"><div class="st-ring" aria-hidden="true" style="--amount:'+pct+'%"><b>'+hours+' ч</b></div><div class="st-title"><h2>'+esc(l.plan.name)+'</h2><span class="small">'+esc(l.name)+' · '+hours+' из '+planned+' ч</span><p class="small muted">'+esc(l.goal)+'</p></div></div>'+
+      '<div class="st-counts"><div><b>'+taught.length+' ч</b><span>С преподавателем</span></div><div><b>'+c.self+' ч</b><span>Самостоятельно</span></div><div><b>'+passed+' из '+topics.length+'</b><span>Навыки</span></div></div>'+
+      '<div class="between st-outcome"><span>Итоговая аттестация</span>'+tag(status,l.certificate?'green':final?.status==='revise'?'amber':'')+'</div></section>'+
+      '<section class="glass st-next">'+nextAction(c,final)+'</section></div>';
   }
   function attention(c) {
     if (!c.active) return '';
     const repeat = c.teacher && c.lectures.find(x=>x.repeat && !x.done && x.teacherId===c.user.id && x.id!==c.next?.id);
     if (repeat) return '<div class="st-attention between"><span>'+icon('refresh')+'Повторение · '+when(repeat)+'</span>'+button('report','Итоги повторения',repeat.id)+'</div>';
-    const need = c.l.checks.filter(check=>c.student?['assigned','revise'].includes(check.status):c.teacher?
+    const need = c.l.checks.filter(check=>check.kind!=='final' || c.next || c.admin).filter(check=>c.student?['assigned','revise'].includes(check.status):c.teacher?
       check.teacherId===c.user.id && check.status==='submitted':check.status==='revise');
     const unreviewed = c.student && c.taught.filter(e=>!c.l.feedback.some(f=>f.lessonId===e.id)).length;
     const waiting = c.topics.find(t=>c.owns(t) && !c.completed.has(t.id) && c.taught.some(e=>e.topicId===t.id) &&
       !c.l.checks.some(x=>x.topicId===t.id) && c.taught.filter(e=>e.topicId===t.id).length>=t.live);
+    if (need.length===1 && c.student && !c.l.lessons.some(e=>e.repeat && !e.done && e.checkId===need[0].id)) {
+      const item=need[0];
+      return '<div class="st-attention between"><span>'+icon('file')+esc(c.topic(item.topicId)?.name || 'Итоговая работа')+'</span>'+button('submit',submissionLabel(item),item.id,'edit','primary')+'</div>';
+    }
+    if (need.length===1 && c.teacher) return '<div class="st-attention between"><span>'+icon('file')+esc(c.topic(need[0].topicId)?.name||'Итоговая работа')+'</span>'+button('review','Проверить ответ',need[0].id)+'</div>';
     if (need.length) return '<div class="st-attention between"><span>'+icon('file')+esc(c.student?'Сдать работы':c.teacher?'Проверить работы':'Согласовать повторение')+' · '+need.length+'</span>'+button('tab','Открыть','checks')+'</div>';
-    if (c.selfRemaining && !c.next) return '<div class="st-attention between"><span>'+icon('clock')+'Самостоятельно осталось '+c.selfRemaining+' ч</span>'+button('tab','План недели','weeks')+'</div>';
     if (waiting) return '<div class="st-attention between"><span>'+icon('check')+'Пора проверить тему «'+esc(waiting.name)+'»</span>'+button('assign','Назначить работу',waiting.id)+'</div>';
-    if (unreviewed) return '<div class="st-attention between"><span>'+icon('star')+'Поделитесь впечатлениями о занятии</span>'+button('tab','Оставить отзыв','journal')+'</div>';
+    if (unreviewed && c.next) return '<div class="st-attention between"><span>'+icon('star')+'Поделитесь впечатлениями о занятии</span>'+button('tab','Оставить отзыв','journal')+'</div>';
     return '';
   }
 
@@ -124,12 +160,11 @@
       const done = l.selfStudy?.find(x=>x.start===w.start)?.hours||0;
       const lectures = c.lectures.filter(x=>x.date>=w.start&&x.date<=w.end);
       const missing = w.self-done;
-      const can = c.student && c.active && missing>0 && (U.s.demo || w.start<=H.today());
       return '<details class="st-week" '+(current===w?'open':'')+'><summary><strong>'+fmt(w.start)+' – '+fmt(w.end)+'</strong>'+
         '<span class="muted small">'+lectures.length+' ч с преподавателем · '+done+' из '+w.self+' ч самостоятельно</span>'+
         (w.reserve?tag('Резерв '+w.reserve+' ч'):'')+(missing>0&&w.end<H.today()?tag('Осталось '+missing+' ч','amber'):'')+icon('chevron')+'</summary>'+
         '<div class="st-unit">'+lectures.map(x=>'<div class="between"><span>'+esc(c.topic(x.topicId)?.name)+'</span><span class="muted small">'+when(x)+(x.done?' · Проведено':'')+'</span></div>').join('')+
-        (w.self?'<div class="between"><strong>Самостоятельно до '+fmt(w.end)+'</strong>'+(can?button('self','Отметить часы',w.start,'check','primary'):missing<=0?tag('Выполнено','green'):'')+'</div>'+
+        (w.self?'<div class="between"><strong>Самостоятельно до '+fmt(w.end)+'</strong>'+(U.selfWeek?.(c,w)??'')+'</div>'+
         (w.topics||[]).filter(x=>x.self).map(x=>'<div class="st-week-task"><b>'+esc(c.topic(x.topicId)?.name)+' · '+x.self+' ч</b><p class="muted small">'+esc(c.topic(x.topicId)?.task)+'</p></div>').join(''):'')+'</div></details>';
     }).join('')+(!list.length?blank('Нагрузка появится после согласования расписания.'):'');
   }
@@ -155,9 +190,9 @@
             line(attempt.reviewer+' · '+fmt(attempt.reviewedAt),attempt.comment)+'</div></details>').join('')+
           (repeat?'<p class="small">Перед пересдачей — занятие для повторения '+when(repeat)+'</p>':
             revise?'<p class="small">Разберите замечания, повторите практику и сдайте новую версию. Для занятия с преподавателем используйте резерв в расписании.</p>':'')+
-          '<div class="row">'+(revise||repeat?schedule(l):'')+(repeat?.teacherId===user.id?button('report','Итоги повторения',repeat.id,'edit','primary'):'')+(own&&submitted?button('review','Проверить ответ',x.id,'check','primary'):'')+
+          '<div class="row">'+(revise||repeat?schedule(l):'')+(repeat?.teacherId===user.id?button('report','Итоги повторения',repeat.id,'edit','primary'):'')+(own&&submitted&&(x.kind!=='final'||c.ready)?button('review','Проверить ответ',x.id,'check','primary'):'')+
           (own&&revise?button('reassign','Обновить задание',x.id,'edit'):'')+
-          (active&&student&&!repeat&&(x.status==='assigned'||revise)?button('submit',revise?'Сдать повторно':'Сдать работу',x.id,'send','primary'):'')+'</div></div>';
+          (active&&student&&!repeat&&(x.kind!=='final'||c.ready)&&(x.status==='assigned'||revise)?button('submit',submissionLabel(x),x.id,'send','primary'):'')+'</div></div>';
       }).join('');
   }
   function materials(c) {
@@ -172,6 +207,14 @@
           (active&&m.teacherId===user.id?button('editmaterial','Изменить',m.id,'edit'):'')+'</div></div>').join('')+
         (active&&c.owns(t)?'<div class="row">'+button('material','Добавить материал',t.id,'plus')+'</div>':'')+'</div></details>';
     }).join('');
+  }
+  function nextMentor(c,lesson) {
+    if (!lesson) return '';
+    const next=c.lectures[c.lectures.indexOf(lesson)+1];
+    const finalText='Ведущий преподаватель · '+mentor(c.l.leadTeacher);
+    return '<div class="st-handoff">'+icon(next?'calendar':'award')+'<div><span class="small muted">'+
+      (next?'Далее по плану · '+when(next):'Итоговая аттестация')+'</span><b>'+
+      esc(next?c.topic(next.topicId)?.name+' · '+mentor(next.teacherId):finalText)+'</b></div></div>';
   }
   function journal(c) {
     const {l,active,user,teacher,admin,student}=c;
@@ -189,7 +232,7 @@
       return '<article class="st-work"><div class="between"><h3>'+esc(c.topic(r.topicId)?.name)+'</h3><span class="muted small">'+esc(lesson?when(lesson):fmt(r.at))+'</span></div>'+
         '<span class="small muted">'+esc(mentor(r.teacherId))+'</span><div class="st-unit">'+
         line('Что получилось',r.success)+line('Что закрепить',r.difficulty)+line('Вовлечённость',r.engagement)+line('Самостоятельность',r.autonomy)+
-        line('Следующий шаг',r.next)+line('Домашняя работа',r.homework)+
+        line('Следующий шаг',r.next)+line('Домашняя работа',r.homework)+nextMentor(c,lesson)+
         (admin||teacher&&user.id===r.teacherId?line('Только администратору',r.privateNote):'')+'</div>'+
         (teacher && active && r.teacherId===user.id?'<div>'+button('report','Изменить отчёт',r.lessonId,'edit')+'</div>':'')+
         (feedback?'<div class="st-review"><b>Отзыв ученика</b><div class="row">'+fields.map(([key])=>tag(feedback[key])).join('')+'</div><p class="st-text">'+esc(feedback.text)+'</p></div>':
@@ -268,13 +311,18 @@
     const program=U.programs().find(p=>p.id===c.l.plan.programId);
     const autoFormat=final ? (/экзамен|егэ|огэ/i.test(c.l.goal)?'Экзамен':/портфолио/i.test(c.l.goal)?'Портфолио':/демонстрац/i.test(c.l.goal)?'Демонстрация навыка':'Проект'):'Практическая работа';
     const task=previous?.task || (final?(c.l.plan.final||program?.final||c.l.goal):t.task);
-    const criteria=previous?.criteria || (final?c.topics.filter(x=>!x.extra).map(x=>x.criteria).join('\n').slice(0,1600):t.criteria);
+    const criteria=previous?.criteria || (final?H.finalRubric(c.l.plan):t.criteria);
+    // Accelerated demos can finish lessons after today's date.
+    const lastLesson=c.taught.filter(item=>final || item.topicId===t?.id).at(-1);
+    const base=lastLesson?.date>H.today()?lastLesson.date:H.today();
+    const deadline=previous?.deadline>base?previous.deadline:
+      final && c.l.plan.end>base?c.l.plan.end:H.date(base,final?7:3);
     const payload={topicId:t?.id||'',kind};
     const node=form(c,kinds[kind],'<h3>'+esc(final?c.l.plan.name:t.name)+'</h3>'+
       (kind==='diagnostic'?'<p class="muted small">Отдельное задание на проверку входного уровня. Успешная диагностика сохранит навык и не изменит согласованные часы.</p>':'')+
       (previous?line('Последний комментарий',previous.attempts.at(-1)?.comment):'')+
       '<div class="grid2">'+selector('format','Формат',methods,previous?.format||autoFormat)+
-      text('deadline','Сдать до',H.date(H.today(),final?7:3),true,1,10,'date')+'</div>'+
+      text('deadline','Сдать до',deadline,true,1,10,'date')+'</div>'+
       (U.s.integrations?.ai?'<div><button class="btn sm" type="button" data-stdraft>'+icon('sparkles')+' Предложить черновик</button></div>':'')+
       text('task','Задание',task,true,4,3200)+text('criteria','Критерии',criteria,true,3,1600)+
       '<p class="small muted">Перед отправкой проверьте задание и критерии. Решение по работе принимает преподаватель.</p>',
@@ -301,6 +349,54 @@
       } catch {} finally {btn.disabled=false;}
     });
   }
+  // The home queue and the learning page resolve the exact same attempt.
+  U.reviewAttempt = function(leadId,id,attemptAt) {
+    const l=U.lead(leadId);
+    const check=l?.checks.find(x=>x.id===id);
+    const last=check?.attempts.at(-1);
+    if (!l || l.status!=='learning' || U.user.role!=='teacher' || check?.teacherId!==U.user.id ||
+        check.status!=='submitted' || !last || last.reviewedAt || last.at!==attemptAt) {
+      U.toast('Попытка уже изменена. Обновите очередь работ.');
+      return;
+    }
+    const c=context(l);
+    const previous=check.attempts.at(-2);
+    const action='review';
+    const final=check.kind==='final';
+    if (final && (!c.lead || !c.ready)) {
+      U.toast('Сначала завершите занятия, отметьте часы и подтвердите обязательные навыки.');
+      return;
+    }
+    const help=U.s.integrations?.ai?
+      '<details class="st-privacy"><summary>Подсказка для преподавателя</summary><div class="stack"><p class="small muted">Вставьте обезличенный фрагмент ответа. В OpenAI уйдут только введённый фрагмент, задание и критерии. Ссылки на работы помощник не открывает.</p>'+
+      '<label>Фрагмент без личных данных<textarea rows="3" maxlength="1400" data-excerpt></textarea></label><button class="btn sm" type="button" data-analyse>'+icon('sparkles')+' Предложить разбор</button><p class="st-text small" role="status" data-suggestion></p></div></details>':'';
+    const reviewForm=form(c,final?'Итоговая аттестация':'Проверка работы',
+      '<div class="between"><strong>'+esc(l.name)+'</strong>'+tag('Попытка '+check.attempts.length)+'</div>'+
+      '<p class="small muted">'+esc(final?l.plan.name:c.topic(check.topicId)?.name)+' · '+esc(check.format)+'</p>'+
+      line('Задание',last.task||check.task)+line('Критерии',last.criteria||check.criteria)+
+      (previous?'<details class="st-privacy"><summary>Предыдущая попытка</summary><div class="st-unit">'+
+        line('Ответ',previous.answer)+link(previous.url,'Открыть прошлую версию')+'</div></details>'+
+        line('Что исправить',previous.comment):'')+
+      line('Ответ ученика',last.answer)+link(last.url,'Открыть работу')+help+
+      text('comment','Разбор и следующий шаг','',true,3,1600)+
+      '<div class="stack"><label class="st-option"><input name="pass" value="no" type="radio" required><span>Вернуть на доработку</span></label>'+
+      '<label class="st-option"><input name="pass" value="yes" type="radio" required><span>'+(final?'Подтвердить результат и выдать сертификат · '+c.hours+' ч':'Принять работу и подтвердить навык')+'</span></label></div>'+
+      '<span class="muted small">Ваше решение и комментарий сохранятся в истории проверки.</span>',
+      action,{checkId:id,attemptAt:last.at},'Зафиксировать решение',{message:'Решение записано',wide:true});
+    reviewForm.querySelector('[data-analyse]')?.addEventListener('click',async ev=>{
+      const btn=ev.currentTarget;
+      const excerpt=reviewForm.querySelector('[data-excerpt]').value.trim();
+      const result=reviewForm.querySelector('[data-suggestion]');
+      if (!excerpt) {result.textContent='Вставьте фрагмент для разбора.';return;}
+      btn.disabled=true;
+      result.textContent='Готовим подсказку…';
+      try {
+        const data=await U.send({type:'study.draft',leadId:l.id,kind:'analysis',checkId:id,excerpt},{render:false});
+        result.textContent=data.draft;
+      } catch { result.textContent='Продолжите проверку вручную.'; }
+      finally {btn.disabled=false;}
+    });
+  };
   document.addEventListener('click',ev=>{
     const trigger=ev.target.closest('[data-study]');
     if (!trigger) return;
@@ -327,8 +423,19 @@
         const selected=approve ? (lesson.approved?.length?lesson.approved.includes(t.id):i===0) : i===0;
         return '<label class="st-option"><input type="'+(approve?'checkbox':'radio')+'" name="'+(approve?'options':'topicId')+'" value="'+esc(t.id)+'" '+(selected?'checked':'')+'><span><b>'+esc(t.name)+'</b><span class="small muted">'+esc(t.result)+'</span><small>'+(i===0&&swap.id===lesson.id?'Запланировано на этот час':'Обмен с занятием '+when(swap))+'</small></span></label>';
       }).join('');
-      form(c,approve?'Утвердить варианты':'Выбрать тему','<p>'+when(lesson)+' · '+esc(mentor(lesson.teacherId))+'</p><p class="muted small">Выбор изменит только порядок тем у этого преподавателя. Даты занятий и количество часов сохранятся.</p>'+
-        options,action,{lessonId:id},approve?'Предложить ученику':'Подтвердить выбор');
+      const chooseForm=form(c,approve?'Утвердить варианты':'Выбрать тему','<p>'+when(lesson)+' · '+esc(mentor(lesson.teacherId))+'</p><p class="muted small">Выбор изменит только порядок тем у этого преподавателя. Даты занятий и количество часов сохранятся.</p>'+
+        (approve?'<p class="st-note small">Одна тема назначается сразу. Если предложить несколько, решение примет ученик.</p>':'')+
+        options,action,{lessonId:id},approve?'Назначить тему':'Подтвердить выбор');
+      if (approve) {
+        const update=()=>{
+          const count=chooseForm.querySelectorAll('[name=options]:checked').length;
+          const btn=chooseForm.querySelector('[type=submit]');
+          btn.disabled=!count;
+          btn.textContent=count>1?'Предложить ученику':count?'Назначить тему':'Выберите тему';
+        };
+        chooseForm.addEventListener('change',update);
+        update();
+      }
       return;
     }
     if (action==='family') {
@@ -357,7 +464,7 @@
       if(old?.autonomy&&!autonomy.includes(old.autonomy)) autonomy.push(old.autonomy);
       form(c,'Итоги занятия','<div><h3>'+esc(c.topic(lesson.topicId)?.name)+'</h3><p class="small muted">'+when(lesson)+
         (U.s.demo?' · Учебная демонстрация':'')+'</p></div>'+
-        text('success','Что получилось',old?.success,true)+text('difficulty','Что стоит закрепить',old?.difficulty)+
+        nextMentor(c,lesson)+text('success','Что получилось',old?.success,true)+text('difficulty','Что стоит закрепить',old?.difficulty)+
         '<div class="grid2">'+selector('engagement','Вовлечённость',engagement,old?.engagement)+selector('autonomy','Самостоятельность',autonomy,old?.autonomy)+'</div>'+
         '<div class="grid2">'+text('next','Следующий шаг',old?.next,true)+text('homework','Домашняя работа',old?.homework)+'</div>'+
         '<div class="st-privacy">'+text('privateNote','Комментарий администратору',old?.privateNote)+'<span class="small muted">Ученик и родители не увидят этот комментарий.</span></div>',
@@ -368,14 +475,6 @@
       const fields=Object.entries(H.studyFields).map(([key,opts])=>'<fieldset class="st-question"><legend>'+opts[0]+'</legend><div>'+
         opts.slice(1).map(val=>'<label><input type="radio" name="'+key+'" value="'+esc(val)+'" required><span>'+esc(val)+'</span></label>').join('')+'</div></fieldset>').join('');
       form(c,'Как прошло занятие?','<p class="small muted">Отзыв увидят ваш преподаватель и администрация.</p>'+fields+text('text','Что ещё важно учесть?'),action,{lessonId:id},'Отправить отзыв',{message:'Спасибо за обратную связь'});
-      return;
-    }
-    if (action==='self') {
-      const w=l.weeks.find(w=>w.start===id);
-      const done=l.selfStudy?.find(x=>x.start===id)?.hours||0;
-      form(c,'Самостоятельная работа','<p>'+fmt(w.start)+' – '+fmt(w.end)+' · По плану '+w.self+' ч</p>'+
-        '<p class="muted small">Уже учтено '+done+' ч. Укажите суммарное время за неделю с учётом выполненного ранее.</p>'+
-        sizeField('hours','Всего выполнено, ч',done+1,w.self,done+1),action,{start:id},'Записать часы');
       return;
     }
     if (action==='newcheck') {
@@ -393,39 +492,16 @@
       return;
     }
     if (action==='submit') {
-      form(c,'Сдать работу',line('Задание',check.task)+line('Критерии',check.criteria)+
-        '<span class="small muted">Напишите ответ или приложите ссылку. Проверьте, что у преподавателя есть доступ.</span>'+
-        text('answer','Ответ','',false,5,6000)+text('url','Ссылка на работу','',false,1,1500,'url'),action,{checkId:id},'Отправить на проверку',{message:'Работа отправлена'});
-      return;
-    }
-    if (action==='review') {
       const last=check.attempts.at(-1);
-      const final=check.kind==='final';
-      const help=U.s.integrations?.ai?
-        '<details class="st-privacy"><summary>Подсказка для преподавателя</summary><div class="stack"><p class="small muted">Вставьте обезличенный фрагмент ответа. В OpenAI уйдут только введённый фрагмент, задание и критерии. Ссылки на работы помощник не открывает.</p>'+
-        '<label>Фрагмент без личных данных<textarea rows="3" maxlength="1400" data-excerpt></textarea></label><button class="btn sm" type="button" data-analyse>'+icon('sparkles')+' Предложить разбор</button><p class="st-text small" role="status" data-suggestion></p></div></details>':'';
-      const reviewForm=form(c,final?'Итоговая аттестация':'Проверка работы',
-        line('Критерии',check.criteria)+line('Ответ ученика',last.answer)+link(last.url,'Открыть работу')+help+
-        text('comment','Разбор и следующий шаг','',true,3,1600)+
-        '<div class="stack"><label class="st-option"><input name="pass" value="no" type="radio" required><span>Вернуть на доработку</span></label>'+
-        '<label class="st-option"><input name="pass" value="yes" type="radio" required><span>'+(final?'Подтвердить результат и выдать сертификат · '+c.hours+' ч':'Принять работу и подтвердить навык')+'</span></label></div>'+
-        '<span class="muted small">Ваше решение и комментарий сохранятся в истории проверки.</span>',
-        action,{checkId:id,attemptAt:last.at},'Зафиксировать решение',{message:'Решение записано',wide:true});
-      reviewForm.querySelector('[data-analyse]')?.addEventListener('click',async ev=>{
-        const btn=ev.currentTarget;
-        const excerpt=reviewForm.querySelector('[data-excerpt]').value.trim();
-        const result=reviewForm.querySelector('[data-suggestion]');
-        if (!excerpt) {result.textContent='Вставьте фрагмент для разбора.';return;}
-        btn.disabled=true;
-        result.textContent='Готовим подсказку…';
-        try {
-          const data=await U.send({type:'study.draft',leadId:l.id,kind:'analysis',checkId:id,excerpt},{render:false});
-          result.textContent=data.draft;
-        } catch { result.textContent='Продолжите проверку вручную.'; }
-        finally {btn.disabled=false;}
-      });
+      const feedback=last?'<div class="st-note">'+line('Что исправить',last.comment)+
+        '<p class="small muted">Ниже копия прошлого ответа. Предыдущая версия останется в истории.</p></div>':'';
+      form(c,submissionLabel(check),line('Задание',check.task)+line('Критерии',check.criteria)+feedback+
+        '<span class="small muted">Напишите ответ или приложите ссылку. Проверьте, что у преподавателя есть доступ.</span>'+
+        text('answer','Ответ',last?.answer||'',false,5,6000)+text('url','Ссылка на работу',last?.url||'',false,1,1500,'url'),
+        action,{checkId:id},'Отправить на проверку',{message:'Работа отправлена',wide:true,tab:'checks'});
       return;
     }
+    if (action==='review') return U.reviewAttempt(l.id,id,check?.attempts.at(-1)?.at);
     if (action==='period') {
       const months=U.s.org.skillMonths?.[topic.id]||({base:12,practice:3,tech:1}[topic.kind]||3);
       form(c,'Срок повторной проверки','<p>'+esc(topic.name)+'</p><p class="small muted">Правило действует для следующих подтверждений этой темы во всей организации. Существующие записи сохранят свой срок.</p>'+

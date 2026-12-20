@@ -21,10 +21,36 @@
   const revisions=l=>l.checks.filter(c=>c.status==='revise'&&!l.lessons.some(x=>x.checkId===c.id && (!x.done || x.attempt===c.attempts?.length)));
   let anchor='', current='', mode='', compactReserve=true;
 
+  // Reuse the *actual* occurrences, including exceptions and transfers, in
+  // both the family proposal and the card used to confirm a deal.
+  U.planWindows=(p,r)=>{
+    const all=(r.lessons||[]).slice().sort(H.lessonOrder);
+    if(!all.length)return '';
+    const groups=[new Map(),new Map()];
+    for(const x of all) {
+      const key=H.weekday(x.date)*24+x.hour, map=groups[+!!x.reserve];
+      map.set(key,(map.get(key)||0)+1);
+    }
+    const group=(map,label,kind)=>'<div class="hs-window-group"><b>'+label+'</b><div>'+
+      ([...map].sort(([a],[b])=>a-b).map(([k,n])=>'<span class="tag '+kind+'">'+names[Math.floor(k/24)]+' '+hh(k%24)+' · '+n+' ч</span>').join('')||'<span class="muted">Не выбран</span>')+'</div></div>';
+    const deficit=all.filter(relevant).length;
+    const topics=new Map(p.topics.map(t=>[t.id,t.name]));
+    const team=new Map(U.s.teachers.map(t=>[t.id,t.name]));
+    const first=all.find(x=>!x.reserve&&!x.done);
+    const list=all.map(x=>'<li><time>'+e(fullWhen(x.date,x.hour))+' · '+x.date.slice(0,4)+'</time><span>'+
+      (x.reserve?'Резерв':e(topics.get(x.topicId)||'Занятие')+' · '+e(team.get(x.teacherId)||'Нет преподавателя'))+'</span></li>').join('');
+    return '<div class="hs-window-card"><div class="between"><b>Расписание · мск</b><span class="muted">По 60 минут</span></div>'+
+      group(groups[0],'Занятия','')+group(groups[1],'Резерв','amber')+
+      '<div>Ведущий преподаватель · <b>'+e(team.get(r.leadTeacher)||'Ещё не назначен')+'</b></div>'+
+      (first?'<div>Ближайшее занятие · '+e(fullWhen(first.date,first.hour))+'</div>':'')+
+      (deficit?'<div class="hs-conflict">Нет преподавателя на '+deficit+' ч. Согласуйте замену или другое время.</div>':'')+
+      '<details><summary>Все даты и преподаватели</summary><ul>'+list+'</ul></details></div>';
+  };
+
   function linePanel(p,ws,actual,l) {
     const total=H.sum(ws,'hours'), done=actual.reduce((n,v)=>n+v,0);
     const today=H.today();
-    let through=ws.findLastIndex((w,i)=>w.end<=today||actual[i]>0);
+    const through=ws.findLastIndex((w,i)=>w.end<today||actual[i]>0||l?.selfStudy?.some(v=>v.start===w.start));
     const plan=[0], fact=[0];
     ws.forEach((w,i)=>{
       plan.push(plan.at(-1)+w.hours);
@@ -33,20 +59,25 @@
     // Extrapolate the pace of completed weeks only, not a partial week.
     const complete=ws.filter(w=>w.end<today).length;
     const ratio=plan[complete] ? fact[complete]/plan[complete] : 1;
-    const forecast=plan.slice(through+1).map((v,i)=>i===0 ? done : Math.min(total,Math.max(done,Math.round((fact[complete]||0)+(v-plan[complete])*ratio))));
+    // The forecast starts at the latest *reported* total. Replacing an
+    // overstatement during this week must reduce both fact and projection.
+    const forecast=plan.slice(through+1).map(v=>Math.min(total,done+Math.round((v-plan[through+1])*ratio)));
+    const project=l&&through>=0&&through<ws.length-1 && done<total;
     const point=(n,i)=>[i*(500/ws.length),148-n/Math.max(total,1)*144];
     const line=(arr,start,c,stroke='')=>'<polyline vector-effect="non-scaling-stroke" fill="none" stroke="'+c+'" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" '+stroke+' points="'+
       arr.map((n,i)=>point(n,i+start).join(',')).join(' ')+'"/>';
     return '<section class="hs-graph"><h4>Накопленный план</h4><div class="hs-chartcap muted">'+
-      (l?'<span>Пройдено <b>'+done+' из '+total+' ч</b></span>':e(U.fmt(p.start))+' — '+e(U.fmt(p.end)))+
+      (l?'<span>Пройдено <b>'+done+' из '+total+' ч</b> · осталось '+Math.max(0,total-done)+' ч</span>':e(U.fmt(p.start))+' — '+e(U.fmt(p.end)))+
       '</div><div class="hs-axis"><div class="hs-gridline"><span>'+total+' ч</span><span>'+Math.round(total/2)+'</span><span>0</span></div>'+
       '<svg aria-label="План '+total+' ч, выполнено '+done+' ч" role="img" viewBox="0 0 500 152" preserveAspectRatio="none">'+
       '<polygon fill="#765cde12" points="'+plan.map((v,i)=>point(v,i).join(',')).join(' ')+' 500,148 0,148"/>'+
       line(plan,0,'#7754e6')+(l?line(fact,0,'#119b86'):'')+
-      (l&&complete>0&&through<ws.length-1?line(forecast,through+1,'#147ac3','stroke-dasharray="4 6"'):'')+
+      (project?line(forecast,through+1,'#147ac3','stroke-dasharray="4 6"'):'')+
       '</svg></div><div class="hs-axisname"><span>'+e(U.fmt(p.start))+'</span><span>'+e(U.fmt(p.end))+'</span></div>'+
       '<div class="hs-legend">'+dot('#7754e6','План')+(l?dot('#119b86','Факт')+
-       (complete>0&&through<ws.length-1?dot('#147ac3','Прогноз по темпу · '+forecast.at(-1)+' ч'):''):'')+'</div></section>';
+       (project?dot('#147ac3','Прогноз к сроку · '+forecast.at(-1)+' ч'):''):'')+'</div>'+
+      (project?'<p class="small muted hs-assumption">Учитываем отмеченные часы по '+e(U.fmt(ws[through].end))+
+        ' и следующие недели '+(plan[complete]?'в темпе завершённых недель.':'по плану.')+'</p>':'')+'</section>';
   }
   U.scheduleChart=(p,result,l=null)=>{
     const ws=result.weeks||[], lessons=result.lessons||[];
@@ -70,7 +101,7 @@
     const total=H.sum(ws,'hours'),reserve=H.sum(ws,'reserve');
     return '<div class="hs-chartbox"><div class="hs-graphs"><section class="hs-graph"><h4>Нагрузка по неделям</h4>'+
       '<div class="hs-chartcap muted">'+total+' ч в плане · '+reserve+' ч в резерве</div>'+
-      '<div class="hs-axis"><div class="hs-gridline"><span>'+peak+' ч</span><span>'+peak/2+'</span><span>0</span></div>'+
+      '<div class="hs-axis"><div class="hs-gridline"><span>'+peak+' ч</span><span>'+String(peak/2).replace('.',',')+'</span><span>0</span></div>'+
       '<div class="hs-bars">'+bars+'</div></div><div class="hs-legend"><span class="hs-key"><i class="hs-indep" style="--hc:#806ae3"></i>Самостоятельно</span>'+dot('#f3b452','Резерв')+'</div>'+
       '</section>'+linePanel(p,ws,actual,l)+'</div><div class="hs-legend hs-legendtopics">'+p.topics.map(t=>dot(color(p,t.id),t.name)).join('')+'</div></div>';
   };

@@ -49,13 +49,43 @@ for(const p of H.programs) {
   assert.match(l.messages.at(-1).text,/Аналитик данных/);
   H.ai=async()=>'{"id":"invented","question":"Какой результат ожидаете?"}';
   await apply('chat',{text:'Вт и чт в 18, 6 ч в неделю'});
-  assert.deepEqual(l.timingHint,{slots:['1-18','3-18'],weekly:6});
+  assert.deepEqual(l.timingHint,{version:17,slots:['1-18','3-18'],reserve:[],weekly:6,clearReserve:false});
   assert.notEqual(l.suggestion,'invented');
   assert.equal(l.plan,null,'Text suggestions must not mutate the plan');
   await apply('chat',{text:'Пн и пт с 18:00 до 20:00'});
   assert.deepEqual(l.timingHint.slots,['0-18','0-19','4-18','4-19']);
   await apply('chat',{text:'Не могу в понедельник в 15:00'});
   assert.equal(l.timingHint,null,'A conflicting answer must clear the previous suggestion');
+}
+{
+  const script='Могу по вторникам и четвергам в 18:00, 6 часов в неделю. В субботу в 11 резерв.';
+  const variants=[script,'В неделю 6 часов, Сб 11 в запасе, Вт и Чт в 18','В 18:00 по вторникам и четвергам. Резерв в субботу в 11.00. 6 часов в неделю','Вт, Чт в 18, сб в 11 резерв. 6 ч в неделю','Резерв в субботу в 11. 6 часов в неделю, Вт и Чт в 18','6 ч в неделю. Вт 18, Чт 18 и запасное окно Сб 11:00'];
+  for(const text of variants) {
+    const {apply,l}=setup();
+    await apply('chat',{text});
+    assert.deepEqual(l.timingHint,{version:17,slots:['1-18','3-18'],reserve:['5-11'],weekly:6,clearReserve:false},text);
+    assert.match(l.messages.at(-1).text,/Резерв · Сб 11:00/);
+    assert.doesNotMatch(l.messages.at(-1).text,/Сколько времени/);
+    await apply('chat',{text});
+    assert.equal(l.timingHint.slots.length,2);
+    await assert.rejects(apply('offer',{step:2}),/отклоните/);
+    await apply('chat',{text:'Отмена'});
+    assert.equal(l.timingHint,null);
+  }
+  const {apply,l}=setup();
+  await apply('chat',{text:'Понедельник с 9 до 11, во вт резерв'});
+  assert.deepEqual(l.timingHint.slots,['0-9','0-10']);
+  assert.match(l.timingHint.question,/Вт/);
+  await apply('chat',{text:'в 16'});
+  assert.deepEqual(l.timingHint.reserve,['1-16']);
+  assert.deepEqual(l.timingHint.slots,['0-9','0-10']);
+  await apply('chat',{text:'Пт в 14, без резерва'});
+  assert.deepEqual(l.timingHint.reserve,[]);
+  assert.deepEqual(l.timingHint.slots,['4-14']);
+  await apply('chat',{text:'Ср в 12:30'});
+  assert.match(l.timingHint.question,/Ср/);
+  await apply('chat',{text:'Ср в 12, резерв Ср в 12'});
+  assert.match(l.timingHint.question,/дважды/);
 }
 {
   const {l,plan,apply}=setup();
@@ -119,9 +149,48 @@ for(const p of H.programs) {
   await click('remove',sql.topics[0].id);
   assert.match(html(),/Проверить порядок/);
   await click('repairApply');
-  await click('recalc');
+  assert.match(html(),/Часы совпадают/);
   await click('step','2');
   assert.match(html(),/Баланс часов/);
+  assert.equal(l.plan.slots.length+l.plan.reserve.length,0);
+  // Full proposal hands over to the schedule calculator without a manual
+  // recalc or any placeholder windows. The proposed date is not committed
+  // until the user chooses it.
+  const priorEnd=l.plan.end;
+  await H.interviewAction(s,admin,{type:'chat',text:'Могу по вторникам и четвергам в 18:00, 6 часов в неделю. В субботу в 11 резерв.'},l,{});
+  assert.match(html(),/Основные · Вт 18:00 · Чт 18:00/);
+  assert.match(html(),/Резерв · Сб 11:00/);
+  await click('useTimes');
+  assert.equal(l.plan.end,priorEnd);
+  assert.equal(l.plan.weekly,6);
+  assert.match(html(),/8 нед. · по 6 ч/);
+  assert.match(html(),/6 нед. · по 8 ч/);
+  await click('choice','0');
+  assert.match(html(),/48 \/ 48 ч · резерв 8 ч/);
+  await click('clear');
+  await click('mode','reserve');
+  await click('clear');
+  change('end',priorEnd);
+  await click('mode','slots');
+
+  await H.interviewAction(s,admin,{type:'chat',text:'Пн и ср в 17, Пт в 15 резерв, 8 ч в неделю'},l,{});
+  assert.match(html(),/Применить к плану/);
+  await click('useTimes');
+  assert.equal(l.timingHint,null);
+  assert.equal(l.plan.slots.join(','),'0-17,2-17');
+  assert.equal(l.plan.reserve.join(','),'4-15');
+  await H.interviewAction(s,admin,{type:'chat',text:'Вт и Чт в 17'},l,{});
+  assert.match(html(),/Заменить окна/);
+  await click('dismissTimes');
+  assert.equal(l.plan.slots.join(','),'0-17,2-17');
+  await H.interviewAction(s,admin,{type:'chat',text:'Вт и Чт в 17'},l,{});
+  await click('useTimes','merge');
+  assert.equal(l.plan.slots.length,4);
+  assert.equal(l.plan.reserve.join(','),'4-15');
+  await H.interviewAction(s,admin,{type:'chat',text:'Пн, вт, ср и чт в 17'},l,{});
+  await click('useTimes','replace');
+  assert.equal(l.plan.slots.length,4);
+  assert.equal(l.plan.reserve.length,0);
   assert.match(html(),/Нагрузка по неделям/);
   change('curve','manual');
   assert.match(html(),/data-iv-field="manual0"/);

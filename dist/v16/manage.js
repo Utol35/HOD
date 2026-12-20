@@ -24,7 +24,7 @@
    async v=>{const r=await U.send({type:'new',...v,previousId:prev},{render:false});U.go('lead',r.id)},'Создать заявку');
  }
  const stamp=at=>fmt(H.time(at))+' · '+H.time(at).slice(11);
- const histNames={'offer.create':'Дополнительное предложение','offer.accept':'Предложение принято','offer.decline':'Предложение отклонено','offer.deal':'Дополнительная сделка',chat:'Сообщение',plan:'Состав программы',goal:'Цель интервью',join:'Вход по приглашению','study.report':'Отчёт','study.submit':'Ответ ученика','study.review':'Решение преподавателя','study.feedback':'Обратная связь','study.assign':'Задание','schedule.topic':'Дополнительная тема','schedule.consent':'Согласование темы','schedule.request':'Запрос на изменение','schedule.decide':'Решение о переносе','schedule.auto':'Назначения','schedule.lead':'Ведущий преподаватель','study.choose':'Выбор темы','study.approve':'Согласование тем','study.self':'Самостоятельная работа','integration.meeting':'Ссылка на встречу'};
+ const histNames={'study.selfAdd':'Добавлены самостоятельные часы','study.selfCorrect':'Исправлены самостоятельные часы','study.selfRequest':'Запрос об исправлении часов','study.selfResolve':'Разбор учёта часов','offer.create':'Дополнительное предложение','offer.accept':'Предложение принято','offer.decline':'Предложение отклонено','offer.deal':'Дополнительная сделка',chat:'Сообщение',plan:'Состав программы',goal:'Цель интервью',join:'Вход по приглашению','study.report':'Отчёт','study.submit':'Ответ ученика','study.review':'Решение преподавателя','study.feedback':'Обратная связь','study.assign':'Задание','schedule.topic':'Дополнительная тема','schedule.consent':'Согласование темы','schedule.request':'Запрос на изменение','schedule.decide':'Решение о переносе','schedule.auto':'Назначения','schedule.lead':'Ведущий преподаватель','study.choose':'Выбор темы','study.approve':'Согласование тем','study.self':'Самостоятельная работа','integration.meeting':'Ссылка на встречу'};
  U.detail=l=>{
    if(!l)return '<div class="glass empty">Выберите ученика</div>';
    const {id,status:k,plan:p}=l;
@@ -48,6 +48,7 @@
     <section class="glass stack"><div class="between"><div class="row">${avatar(l.name,56)}<div><h2>${esc(l.name)}</h2><p class="small muted">${esc([l.contact,l.source].filter(Boolean).join(' · ')||program(l.programId))}</p></div></div>${U.status(k)}</div>
     ${k==='booked'?`<p>Интервью · ${fmt(l.when)} в ${esc(l.when.slice(11))} мск</p>`:''}
     ${l.reason?`<p>Причина отказа · ${esc(l.reason)}</p>`:''}
+    ${p&&['offer','deal'].includes(k)?U.planWindows(p,l):''}
     <div class="row">${opts.join('')}</div>
     </section>
     <div class="grid2"><section class="glass stack"><h2>Цель обучения</h2><p>${esc(l.goal||'Уточните ожидания и желаемый результат на интервью.')}</p>
@@ -60,6 +61,7 @@
     ${p?`<div class="row"><span class="tag">${H.sum(p.topics,'hours')} ч</span><span>${p.weekly} ч в неделю</span><span>${fmt(p.start)} — ${fmt(p.end)}</span></div><p class="muted small">С преподавателем ${H.sum(p.topics,'live')} ч · самостоятельно ${H.sum(p.topics,'hours')-H.sum(p.topics,'live')} ч · резерв ${l.lessons.filter(q=>q.reserve).length} ч</p>
     <details><summary>Темы программы · ${p.topics.length}</summary>${p.topics.map(t=>`<p class="list-line">${esc(t.name)} · ${t.hours} ч ${t.extra?' · дополнительно':''}</p>`).join('')}</details>`:'<p class="muted">После интервью здесь появятся темы, план занятий и срок обучения.</p>'}
     </section></div>
+    ${admin()&&live?U.selfAdmin(l):''}
     ${U.offers(l)}
     ${admin()?`<details class="glass"><summary>История заявки · ${events.length}</summary>${events.map(e=>`<div class="between list-line small"><b>${esc(H.status[e.type]||histNames[e.type]||'Изменение маршрута')}</b><span>${esc(e.detail)}</span><span class="muted">${esc(e.actor)} · ${stamp(e.at)}</span></div>`).join('')}</details>`:''}
    </div>`;
@@ -87,7 +89,7 @@
    ${admin()?`<div class="row">${act('teacher','Изменить',t.id,'edit')}${act('invite','Доступ',t.id,'copy')}</div>`:''}</section>`
  }).join('')}</div></div>`;
  U.notifications=()=>`<div class="glass stack"><div class="between"><h2>События</h2>${act('read','Прочитать все','','check')}</div>${U.s.notifications.map(n=>`<button class="list-line between" data-go="${n.leadId?'lead':'library'}" data-id="${n.leadId||''}"><span>${n.read?'':'● '}${esc(n.text)}</span><small class="muted">${stamp(n.at)}</small></button>`).join('')||'<p class="empty">Новых событий нет</p>'}</div>`;
- U.settings=()=>`<div class="stack"><section class="glass stack"><div class="between"><h2>${esc(U.s.org.name)}</h2>${act('space','Организации','','layers')}</div>
+ U.settings=()=>`<div class="stack"><section class="glass stack"><div class="between"><h2>${esc(U.s.org.name)} <span class="tag">ХОД 17</span></h2>${act('space','Организации','','layers')}</div>
  <p class="muted">${U.s.demo?'Демонстрационные данные изолированы. Используйте вымышленные контакты.':'Индивидуальное обучение · московское время'}</p>
  <div class="row">${act('role','Мой кабинет','','user')}${U.user.role==='owner'?act('org','Название и логотип','','edit'):''}${U.user.role==='owner'?act('backup','Экспорт данных','','download'):''}
  <a href="/v15" class="btn" target="_blank" rel="noopener">Открыть версию 15</a></div></section>

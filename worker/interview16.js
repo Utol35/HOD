@@ -12,28 +12,94 @@
   const integer = (x,min,max) => Number.isInteger(x) && min <= x && x <= max;
   const priorities = ['Первый проект', 'Новая профессия', 'Для работы', 'К экзамену', 'Пока ищем цель'];
 
-  // Extract only unambiguous weekly windows. A free-text answer is a
-  // proposal for the administrator to review, never a calendar mutation.
-  function timingHint(answer) {
-    const lower=answer.toLowerCase().replaceAll('ё','е');
-    const weekly=Number(lower.match(/(?:^|[^0-9])(\d{1,2})\s*ч(?:ас[аов]*)?\.?\s*(?:в|на)\s*нед/)?.[1]);
-    const result={slots:[],weekly:weekly>=1 && weekly<=84 ? weekly:0};
-    const patterns=[/^пн$|^понедельник/,/^вт$|^вторник/,/^ср$|^сред[ауые]/,/^чт$|^четверг/,/^пт$|^пятниц/,/^сб$|^суббот/,/^вс$|^воскресен/];
-    for (const phrase of lower.split(/[.;\n]/)) {
-      if (/(?:^|\s)(не|кроме|только после|позже|раньше|до)\s/.test(phrase)&&!phrase.match(/с\s*\d{1,2}(?::00)?\s*до/)) continue;
-      if (/(?:^|\s)(не|кроме)\s/.test(phrase)) continue;
-      const times=[...phrase.matchAll(/(?:^|\s)(?:в|с)\s*([01]?\d|2[0-3])(?::00)?(?![\d:])(?:\s*(?:до|–|-)\s*([01]?\d|2[0-4])(?::00)?(?![\d:]))?/g)];
-      if (times.length!==1) continue;
-      const start=+times[0][1], end=times[0][2]?+times[0][2]:start+1;
-      if (end<=start || end-start>8) continue;
-      const words=phrase.match(/[а-я]+/g)||[];
-      patterns.forEach((re,i)=>{
-        if (words.some(w=>re.test(w))) for (let h=start;h<end;h++) result.slots.push(i+'-'+h);
-      });
+  // Suggestions are separate from the agreed plan. Never silently classify an
+  // old, untyped v16 suggestion as a set of compulsory lessons.
+  const dayNames=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+  const dayPatterns=[/^пн$|^понедельник/,/^вт$|^вторник/,/^ср$|^сред(?:а|у|ы|ам|ах)$/,/^чт$|^четверг/,/^пт$|^пятниц/,/^сб$|^суббот/,/^вс$|^воскресен/];
+  const daysIn=s=>[...new Set((s.match(/[а-я]+/g)||[]).map(w=>dayPatterns.findIndex(r=>r.test(w))).filter(v=>v>=0))];
+  const spare=/резерв|запас|на всякий случай|дополнительн(?:ый час|ое время|ое окно)/;
+  const weeklyRE=/(?<!\d)(?<!\d[.,])([0-9]{1,3})\s*ч(?:ас[аов]*)?\.?\s*(?:(?:в|на)\s*нед|\/\s*нед|еженед)[а-я]*/g;
+  const hoursRE=/(?<![а-я\d:])([0-9]{1,2})(?::(\d{2}))?(?![\d:])(?:\s*(?:до|–|—|-|по)\s*([0-9]{1,2})(?::(\d{2}))?(?![\d:]))?/g;
+  const clock=k=>dayNames[k.split('-')[0]]+' '+k.split('-')[1]+':00';
+  function timingHint(answer, prior) {
+    const clean=answer.toLowerCase().replaceAll('ё','е')
+      .replace(/(?:^|\s)(?:(?:в|на|за)\s+недел[юе]|еженедельно)\s*[—–:-]?\s*(\d{1,3})\s*ч(?:ас[аов]*)?\.?/g,' $1 ч в неделю ')
+      .replace(/(\d{1,2})\.(\d{2})(?!\d)/g,'$1:$2')
+      .replace(/(^|\s)(пн|вт|ср|чт|пт|сб|вс)\./g,'$1$2 ');
+    const weekly=[...new Set([...clean.matchAll(weeklyRE)].map(m=>+m[1]))];
+    const noReserve=/без\s+резерв|резерв[а]?\s+не\s+нуж|убрать резерв/.test(clean);
+    const text=clean.replace(weeklyRE,' ')
+      .replace(/\d+\s*(?:недел|месяц|дн(?:ей|я)|год)[а-я]*/g,' ')
+      .replace(/без\s+резерв[а-я]*|резерв[а]?\s+не\s+нуж[а-я]*|убрать резерв[а-я]*/g,' ');
+    const previous=prior?.version===17?prior:null;
+    const result={version:17,slots:[],reserve:[],weekly:0,clearReserve:noReserve};
+    if (weekly.length===1 && integer(weekly[0],1,84)) result.weekly=weekly[0];
+    else if (weekly.length) result.question='Какой один лимит взять на неделю? Укажите от 1 до 84 ч.';
+    // Commas can join weekdays as well as separate different windows.
+    let parts=[];
+    for (const sentence of text.split(/[.;!?\n]/)) {
+      let pending='';
+      for (const fragment of sentence.split(/,|\s+(?:а|и)\s+(?=(?:во?\s+|по\s+)?(?:резерв|запас|пн|вт|ср|чт|пт|сб|вс|понедельник|вторник|сред|четверг|пятниц|суббот|воскрес))/)) {
+        // «В 18 по вт и чт» shares a time, «вт в 18 и чт в 19» does not.
+        const first=pending.trim().match(/^(?:во?\s*|с\s*)?\d/);
+        const continuation=first && !/\d/.test(fragment) && !spare.test(fragment);
+        if (!continuation && daysIn(pending).length && /\d/.test(pending) && (daysIn(fragment).length||spare.test(fragment))) {
+          parts.push(pending); pending='';
+        }
+        pending+=' '+fragment;
+      }
+      if (pending.trim()) parts.push(pending);
     }
-    result.slots=[...new Set(result.slots)];
-    return result.slots.length || result.weekly?result:null;
+    for (const part of parts) {
+      let days=daysIn(part), reserve=spare.test(part);
+      const times=[...part.matchAll(hoursRE)];
+      if (!days.length && previous?.pending && times.length && !/(месяц|год|недел)/.test(part)) {
+        days=previous.pending.days;
+        reserve=reserve||previous.pending.reserve;
+      }
+      if (!days.length) {
+        if(reserve && times.length)result.question='В какой день оставить резерв? Напишите день и время вместе.';
+        continue;
+      }
+      const [,start,minutes,end,until]=times[0]||[];
+      const from=+start,to=end?+end:from+1;
+      const uncertain=/(?:^|\s)(?:не|кроме|после|позже|раньше|примерно|около|или|либо|до)\s/.test(part.replace(/\d\s*до\s*\d/g,'')) ||
+        (reserve && /основн|обязательн/.test(part)) || (reserve && noReserve);
+      if (uncertain || times.length!==1 || from>=24 || to>24 || +minutes>0 || +until>0 || to<=from || to-from>8) {
+        result.question=days.map(i=>dayNames[i]).join(', ')+' · '+(reserve?'резерв. ':'')+'Во сколько начать? Укажите один целый час, например 18:00.';
+        if (days.length>1 && /или|либо/.test(part)) {
+          result.question='Какой из дней выбрать ('+days.map(i=>dayNames[i]).join(', ')+')? Напишите день и время вместе.';
+        } else result.pending={days,reserve};
+        continue;
+      }
+      for (const day of days) for(let h=from;h<to;h++) result[reserve?'reserve':'slots'].push(day+'-'+h);
+    }
+    if (!result.weekly && !result.slots.length && !result.reserve.length && !result.question && !noReserve) return null;
+    result.weekly ||= previous?.weekly||0;
+    for(const key of ['slots','reserve']){
+      const old=previous?.[key]||[];
+      if (!result[key].length || previous?.pending || /также|добав|ещ[её]/.test(clean)) result[key].push(...old);
+      result[key]=[...new Set(result[key])].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
+    }
+    if(noReserve)result.reserve=[];
+    if (!result.reserve.length && previous?.clearReserve) result.clearReserve=true;
+    if (previous?.pending && !result.question && !parts.some(part=>/\d/.test(part))) {
+      result.question=previous.question;
+      result.pending=previous.pending;
+    }
+    const collisions=result.slots.filter(k=>result.reserve.includes(k));
+    if(collisions.length) {
+      result.slots=result.slots.filter(k=>!collisions.includes(k));
+      result.reserve=result.reserve.filter(k=>!collisions.includes(k));
+      result.question=collisions.map(clock).join(', ')+' · время указано дважды. Это основное время или резерв? Повторите день, время и назначение.';
+    }
+    return result;
   }
+  const describeHint=h=>[
+    h.slots.length?'Основные часы · '+h.slots.map(clock).join(', '):'',
+    h.reserve.length?'Резерв · '+h.reserve.map(clock).join(', '):h.clearReserve?'Без резерва':'',
+    h.weekly?'Всего · '+h.weekly+' ч в неделю':''
+  ].filter(Boolean).join('\n');
   // Model output is an optional hint. Only IDs from the active catalog are actionable.
   async function guidance(env, l, programs, answer) {
     const text = [l.interests,l.goal,...l.messages.filter(m => m.role==='admin').slice(-3).map(m=>m.text)].join(' ');
@@ -43,8 +109,26 @@
       const keys = new Set(words([p.name,p.terms,aliases].join(' ')).map(w=>w.slice(0,5)));
       return [...new Set(words(text))].reduce((n,w)=>n+Number(keys.has(w.slice(0,5))),0);
     };
-    const possibleConflict=/(не могу|не под[хо]|не получится|исключи|передумал|не успева)/iu.test(answer);
-    l.timingHint = possibleConflict ? null : timingHint(answer) || l.timingHint || null;
+    const possibleConflict=(l.step===2 || daysIn(answer.toLowerCase()).length || l.timingHint) &&
+      /(не могу|не под[хо]|не получится|исключи|передумал|не успева)/iu.test(answer);
+    const cancel=/(отмен[аи]|сбрось|не применяй|забудь предложени)/iu.test(answer);
+    const proposed=possibleConflict||cancel?null:timingHint(answer,l.timingHint);
+    l.timingHint=cancel||possibleConflict?null:proposed||l.timingHint||null;
+    if (cancel) return message(l,'system','Предложение отменено. Согласованный план не изменился.');
+    if (possibleConflict) {
+      const question='Оставил календарь без изменений. Какие дни и часы точно доступны?';
+      if (l.plan?.slots.length) l.timingHint={version:17,slots:[],reserve:[],weekly:0,question};
+      return message(l,'system',question);
+    }
+    if (proposed) {
+      const p=l.plan;
+      const hours=p?.topics.reduce((n,t)=>n+t.hours,0)||0;
+      const weeks=p ? Math.ceil(((Date.parse(p.end)-Date.parse(p.start))/86400000+1)/7) : 0;
+      const shortage=proposed.weekly && p?.curve==='flat' ? hours-proposed.weekly*weeks : 0;
+      const action=l.step===2?'Проверьте предложенные изменения перед применением.':'Проверьте эти условия на шаге «Расписание».';
+      const reply=proposed.question||(shortage>0?'До срока не хватает '+shortage+' ч. Выберем другой срок или нагрузку?':action);
+      return message(l,'system',[describeHint(proposed),reply].filter(Boolean).join('\n'));
+    }
     const ranked = programs.map(p=>({p,n:score(p)})).sort((a,b)=>b.n-a.n);
     let pick = ranked[0].n && ranked[0].n > (ranked[1]?.n||0) ? ranked[0].p : null;
     let question = pick ? 'Что вы хотели бы сделать самостоятельно к концу обучения?' :
@@ -72,16 +156,6 @@
       }
     } catch { /* Offline decision tree above covers the same widgets. */ }
     l.suggestion = pick?.id || '';
-    if (possibleConflict && l.step===2)
-      question='Какие дни и часы остаются доступными? Повторно проверим их на календаре.';
-    if (l.timingHint && l.step===2) {
-      const hints=l.timingHint;
-      const requested=hints.weekly || l.plan?.weekly;
-      const weeks=l.plan ? Math.ceil(((Date.parse(l.plan.end)-Date.parse(l.plan.start))/86400000+1)/7) : 0;
-      const hours=l.plan?.topics.reduce((n,t)=>n+t.hours,0)||0;
-      if (requested && weeks && requested*weeks<hours)
-        question='При такой нагрузке до срока не хватает '+(hours-requested*weeks)+' ч. Добавим недели или увеличим время на обучение?';
-    }
     const reason = pick && !l.step ? 'Подходит направление «'+pick.name+'». Цель программы — '+pick.goal+'\n' : '';
     message(l,'system',reason+question);
   }
@@ -139,6 +213,8 @@
     }
     assert(['goal','plan','offer'].includes(a.type),'Неизвестный шаг интервью');
     const final = a.type==='offer';
+    if (a.resolveTiming) l.timingHint=null;
+    if (final) assert(l.timingHint?.version!==17,'Сначала примите или отклоните предложенные изменения расписания');
     assert(integer(a.step,0,2),'Выберите этап интервью');
     const previous = l.step||0;
     l.step = a.step;

@@ -81,3 +81,75 @@ assert.deepEqual(U.conversion(90),{interviews:3,deals:2,rate:'66,7 %'});
 assert.deepEqual(U.conversionTrend(3,1),[0,1,0]);
 console.log('Analytics · cohorts, role permissions, workload views, 14 recommendation sets and offer lifecycle passed.');
 
+
+// v17. The booking branch is a subset; attendance and total interviews differ.
+const makeEvent=(leadId,type,offset,meta={})=>({leadId,type,at:stamp(offset),...meta});
+const leads=Array.from({length:35},(_,i)=>({id:'lead-'+i,name:'Тест '+i,status:'offer'}));
+const events=leads.flatMap(({id},i)=>[
+  makeEvent(id,'new',-7),
+  ...(i<34?[makeEvent(id,'booked',-6)]:[]),
+  ...(i<27||i===34?[makeEvent(id,'interview',-4),makeEvent(id,'offer',-3,
+    i===0?{manualEdits:0}:i===34?{manualEdits:4}:{})]:[]),
+  ...(i<16||i===34?[makeEvent(id,'deal',-1)]:[]),
+  ...(i===16||i===32?[makeEvent(id,'lost',-1,{detail:'Нет времени'})]:[]),
+]);
+events.push(
+  makeEvent('lead-0','booked',-5),
+  makeEvent('lead-0','interview',-2),makeEvent('lead-0','offer',-2,{manualEdits:50}),
+  makeEvent('lead-0','study.review',-1,{queueMs:10000}),
+  makeEvent('lead-0','study.review',-1),
+  makeEvent('lead-0','study.review',-1,{queueMs:30000}),
+  makeEvent('lead-0','study.review',-1,{queueMs:-1}),
+  makeEvent('lead-31','offer',1),
+  makeEvent('absent','offer',-1),
+);
+U.s={org:{id:'school'},leads,events:events.reverse(),offers:[]};
+U.user={role:'owner'};
+const click=dataset=>listeners.click({target:{closest:()=>({dataset})}});
+const change=(key,value)=>listeners.change({target:{matches:q=>q===key,value,checked:value}});
+let panel;
+U.modal=(title,html)=>{panel={title,html}};
+click({hxTab:'funnel'});
+change('[data-hx-days]','30');
+const drillIds=(html,label)=>{
+  const button=[...html.matchAll(/<button [^>]*data-hx-detail="(\d+)"[^>]*>(.*?)<\/button>/gs)].find(([,id,inner])=>inner.includes(label));
+  assert.ok(button,label);
+  click({hxDetail:button[1]});
+  return [...panel.html.matchAll(/data-hx-id="([^"]+)"/g)].map(m=>m[1]);
+};
+let funnel=U.analytics();
+assert.match(funnel,/27 из 34 по записи<\/span><b>79,4 %/);
+assert.ok(funnel.includes('17 из 28 · 60,7 %'));
+assert.ok(funnel.includes('По дате создания заявки')&&funnel.includes('По дате первого завершённого интервью'));
+assert.ok(funnel.includes('1 из 28 · 3,6 %'));
+const ids=drillIds(funnel,'Прошли интервью');
+assert.equal(ids.length,28);
+assert.ok(panel.html.includes('Без записи')&&panel.html.includes('По записи'));
+const bookedIds=drillIds(funnel,'27 из 34 по записи');
+const directIds=drillIds(funnel,'1 без записи');
+assert.equal(bookedIds.length,27);
+assert.deepEqual(directIds,['lead-34']);
+assert.deepEqual(ids.sort(),bookedIds.concat(directIds).sort());
+assert.equal(drillIds(funnel,'Записались').includes('lead-34'),false);
+assert.deepEqual(drillIds(funnel,'Вернулись к интервью'),['lead-0']);
+assert.deepEqual(drillIds(funnel,'Ручные правки плана').sort(),['lead-0','lead-34']);
+assert.match(funnel,/Ручные правки плана<\/span><span><b>2<\/b>/);
+assert.match(funnel,/От открытия очереди до просмотра ответа<\/span><span><b>20 с<\/b>/);
+assert.equal(drillIds(funnel,'От открытия очереди').length,2);
+assert.deepEqual(drillIds(funnel,'Отказы'),['lead-16']);
+change('[data-hx-closed]',true);
+funnel=U.analytics();
+assert.ok(funnel.includes('17 из 18 · 94,4 %'));
+assert.equal(drillIds(funnel,'Прошли интервью').length,18);
+assert.equal(drillIds(funnel,'Записались').length,18);
+change('[data-hx-closed]',false);
+change('[data-hx-days]','5');
+funnel=U.analytics();
+assert.ok(funnel.includes('Завершённые интервью · 28'));
+assert.ok(funnel.includes('0 из 0 по записи')&&funnel.includes('0 без записи'));
+change('[data-hx-days]','3');
+funnel=U.analytics();
+assert.ok(funnel.includes('Завершённые интервью · 0')); // repeated offer cannot start another cohort
+assert.ok(funnel.includes('За выбранный период данных нет'));
+assert.doesNotMatch(funnel,/NaN|Infinity|undefined/);
+console.log('Analytics v17 · direct and booked drilldowns reconcile, closed cases, first offer, dates, timings and missing counters');

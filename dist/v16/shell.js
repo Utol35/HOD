@@ -32,6 +32,17 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&
 const fmt=d=>d?new Date(String(d).slice(0,10)+'T12:00:00').toLocaleDateString('ru',{day:'numeric',month:'short'}).replace('.',''):'';
 const avatar=(name='ХОД',size=40)=>`<span aria-hidden="true" class="avatar av${[...name].reduce((n,x)=>n+x.charCodeAt(0),0)%6}" style="--size:${size}px">${esc(name.trim().split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase())}</span>`;
 let timer,waiting=false;
+const edits=new Map();
+function countEdit(e){
+ if(!e.isTrusted||U.page!=='interview'||!H.admin(U.user))return;
+ const input=e.target.dataset.ivField||'';
+ const op=e.target.closest('[data-iv]')?.dataset.iv;
+ const manual=e.type==='change'? /^(weekly|start|end|curve|preferred|manual[0-9]+)$/.test(input)&&e.target.validity?.valid :
+   e.type==='drop'?e.target.closest('[data-iv-block]'):
+   ['slot','clear','add','remove','update','repairApply','restore','break','unbreak','include','choice','extend','calculate'].includes(op);
+ if(manual)edits.set(U.id,1+(edits.get(U.id)||0));
+}
+for(const kind of ['change','click','drop'])document.addEventListener(kind,countEdit,true);
 const toast=(text)=>{const e=$('#toast');(modal.open?modal:document.body).append(e);e.textContent=text;e.classList.add('on');clearTimeout(timer);timer=setTimeout(()=>e.classList.remove('on'),3700)};
 const U=globalThis.U={$,esc,icon,fmt,avatar,toast,page:'home',id:'',
  lead:id=>U.s?.leads.find(l=>l.id===id),programs:()=>[...H.programs,...U.s.templates.filter(t=>t.state==='published')],
@@ -48,7 +59,19 @@ const U=globalThis.U={$,esc,icon,fmt,avatar,toast,page:'home',id:'',
  async send(a,{render=true}={}){
    if(waiting){toast('Сохранение ещё не завершено');throw new Error('busy')}
    waiting=true;document.body.classList.add('saving');
-   try{const data=await U.call(a);U.apply(data);if(render)U.render();return data}
+   const track=U.page==='interview'&&['plan','offer'].includes(a.type);
+   const count=track?edits.get(a.leadId)||0:0;
+   const q=U.queueSample;
+   const sample=a.type==='study.review'&&q&&q.user===U.user.id&&q.lead===a.leadId&&q.check===a.checkId&&q.at===a.attemptAt;
+   try{
+     const data=await U.call({...a,...(track?{manualEdits:count}:{}),...(sample?{queueMs:q.ms}:{})});
+     if(track){
+       const rest=(edits.get(a.leadId)||0)-count;
+       if(rest>0)edits.set(a.leadId,rest);else edits.delete(a.leadId);
+     }
+     if(sample)U.queueSample=null;
+     U.apply(data);if(render)U.render();return data
+   }
    catch(err){toast(err.message);if(err.status===409){U.apply(await U.call({type:'open'}));if(U.page!=='interview')U.render()}throw err}
    finally{waiting=false;document.body.classList.remove('saving')}
  },

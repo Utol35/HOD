@@ -176,3 +176,33 @@
 .hx-compare:hover > :last-child { text-decoration: underline; text-underline-offset: .16em; }
 .hx-offers:not(:first-child) { margin-top: .25rem; }
 .stack > .hx-offers:not(:first-child) { margin-top: 0; }
+
+/* Absolute widths share one scale. Each transition has its own denominator. */
+.hx-flow { gap: .35rem; }
+.hx-stage {
+  display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto;
+  text-align: left; padding: .65rem .55rem; gap: .5rem .8rem;
+  border-radius: .8rem; color: var(--ink); transition: background .2s;
+}
+.hx-stage > strong { justify-self: end; }
+.hx-stage .hx-track { grid-column: 1/-1; }
+.hx-ratio { grid-column: 1/-1; color: #534f72; }
+.hx-branches {
+  display: grid; gap: .22rem; margin: -.4rem .55rem .4rem;
+  border-left: 2px solid #967ae3; padding-left: .4rem;
+}
+.hx-branches button {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: .3rem .6rem; flex-wrap: wrap; color: #503594; text-align: left;
+  border-radius: .65rem; background: #ffffff85; padding: .56rem .6rem;
+}
+.hx-branches button:last-child { color: #265a73; }
+.hx-branches button:enabled:hover,.hx-stage:enabled:hover { background: #e6e0fc; }
+.hx-work { border-top: 1px solid var(--line); padding: .95rem .5rem .1rem; }
+.hx-work > summary { color: #5137a7; }
+.hx-work p:not(:first-child) { margin-top: .8rem; }
+.hx-work b { white-space: nowrap; }
+@container hx (max-width: 420px) {
+  .hx-work .hx-pair { grid-template-columns: 1fr; }
+  .hx-work .hx-pair > :last-child { text-align: left; }
+}

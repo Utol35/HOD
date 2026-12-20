@@ -112,7 +112,23 @@
         l.status=type;H.notify(s,l.id,H.status[type]+' · '+(l.plan?.name||l.name),l.id);
       }
     }
+    if(result.duplicate)return result;
     event(s,u,type,l,detail);
+    // Optional UX measurements. Older clients leave the fields absent.
+    const entry=s.events.at(-1);
+    if ((type==='plan'||type==='offer')&&Number.isSafeInteger(a.manualEdits)&&a.manualEdits>=0&&a.manualEdits<=10000) {
+      let count=a.manualEdits;
+      if(type==='offer') {
+        for(let i=s.events.length-2;i>=0;i--){
+          const e=s.events[i];
+          if(e.leadId!==l.id)continue;
+          if(e.type==='interview')break;
+          if(e.type==='plan')count+=e.manualEdits||0;
+        }
+      }
+      entry.manualEdits=count;
+    }
+    if(type==='study.review'&&Number.isSafeInteger(a.queueMs)&&a.queueMs>=0&&a.queueMs<=3600000)entry.queueMs=a.queueMs;
     if(l&&l.status!==before&&l.status!==type)event(s,u,l.status,l);
     return result;
  }
@@ -139,6 +155,7 @@ async function hodView(s,u,env){
     const {contact,source,reason,previousId,...copy}=l;
     if(student)delete copy.coordination;
     if(!student){
+      delete copy.selfLog;delete copy.selfCases;
       delete copy.parents;delete copy.interests;delete copy.messages;delete copy.meeting;
       if(l.leadTeacher!==u.id)copy.checks=l.checks.map(c=>c.teacherId===u.id?c:{...c,attempts:[]});
       copy.coordination=l.coordination?.filter(note=>l.leadTeacher===u.id||note.recipient===u.id);
@@ -217,7 +234,7 @@ async function hodApi(request,url,env){
       }
       if(!fresh||!a.org||a.org!==orgId||a.member!==base.id||a.view!==u.id)return json({error:'Данные изменились в другом окне. Обновите страницу и повторите действие.'},409);
       extra=await H.command(s,u,a,env);
-      changed=a.type!=='study.draft';
+      changed=a.type!=='study.draft'&&!extra.duplicate;
     }
     const count=s.notifications.length;
     if(!joining&&a.type!=='study.draft')H.reminders(s);

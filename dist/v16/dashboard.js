@@ -103,6 +103,23 @@ function agenda(){
  <button class="agenda-link" data-go="schedule">${icon('calendar',17)} Открыть расписание</button></section>`;
 }
 U.table=leads=>`<div class="leadtbl">${leads.length?`<div class="tblrow tblhead"><span>Ученик</span><span>Программа</span><span>Этап</span><span>Создана</span></div>`+leads.map(l=>`<button class="tblrow" data-go="lead" data-id="${l.id}"><span>${avatar(l.name,35)}<strong>${esc(l.name)}</strong></span><span>${esc(program(l))}</span><span>${U.status(l.status)}</span><span class="muted">${fmt(onDay(l.created))}</span>${icon('chevron',15)}</button>`).join(''):'<p class="empty">Заявок пока нет</p>'}</div>`;
+let queueOpened;
+function reviewQueue(leads,user){
+ return leads.flatMap(l=>l.checks.filter(c=>c.status==='submitted'&&c.teacherId===user&&c.attempts?.length)
+   .map(c=>({l,c,attempt:c.attempts.at(-1)}))).sort((a,b)=>a.attempt.at.localeCompare(b.attempt.at));
+}
+document.addEventListener('click',e=>{
+ const row=e.target.closest('[data-review]');
+ if(!row||U.user.role!=='teacher')return;
+ const {lead,review:check,at}=row.dataset;
+ const ms=Math.round(performance.now()-queueOpened);
+ U.queueSample={lead,check,at,user:U.user.id,ms};
+ U.reviewAttempt(lead,check,at);
+});
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)queueOpened=undefined;
+ else if(U.page==='home'&&U.user.role==='teacher')queueOpened=performance.now();
+});
 function home(){
  const a=U.s.leads,metrics=U.conversion(30),active=a.filter(l=>l.status==='learning'),pending=a.filter(l=>l.requests.some(x=>x.status==='pending'));
  if(U.user.role==='student'){
@@ -110,10 +127,18 @@ function home(){
    return ['learning','done'].includes(l?.status)?U.study(l)+U.offers(l):U.detail(l);
  }
  if(U.user.role==='teacher'){
-   const work=a.filter(l=>l.checks.some(c=>c.status==='submitted'&&c.teacherId===U.user.id));
-   return `<div class="stack"><div class="grid2"><section class="glass stack"><h2>Работы на проверку</h2>${work.map(l=>`<button class="btn" data-go="study" data-id="${l.id}">${avatar(l.name,28)}${esc(l.name)} · ${esc(program(l))}</button>`).join('')||'<p class="muted">Все работы разобраны</p>'}<button data-go="library" class="btn">${icon('book')}Мои программы</button></section>${agenda()}</div><section class="glass"><h2>Мои ученики</h2>${U.table(a)}</section></div>`;
+   const work=reviewQueue(a,U.user.id);
+   return `<div class="stack"><div class="grid2"><section class="glass stack queue-card"><div class="between"><h2>Работы на проверку</h2><span class="tag">${work.length}</span></div>
+   ${work.length?`<div class="queue-list">${work.map(({l,c,attempt})=>{
+     const title=c.kind==='final'?'Итоговая работа · '+c.format:l.plan?.topics.find(t=>t.id===c.topicId)?.name||c.format;
+     return `<button class="queue-item" data-review="${esc(c.id)}" data-lead="${esc(l.id)}" data-at="${esc(attempt.at)}">
+       ${avatar(l.name,38)}<span><strong>${esc(l.name)}</strong><span>${esc(title)}</span>
+       <small>${fmt(H.time(attempt.at))} · ${H.time(attempt.at).slice(11)} · Попытка ${c.attempts.length}</small></span>${icon('chevron')}</button>`;
+   }).join('')}</div>`:'<p class="muted">Все работы разобраны</p>'}<button data-go="library" class="btn">${icon('book')}Мои программы</button></section>${agenda()}</div><section class="glass"><h2>Мои ученики</h2>${U.table(a)}</section></div>`;
  }
+ const corrections=a.filter(l=>l.selfCases?.some(r=>!r.resolvedAt));
  return `<div class="dash">
+  ${corrections.length?`<section class="glass stack"><h2>Проверить часы после выпуска</h2>${corrections.map(l=>`<button class="queue-item" data-go="lead" data-id="${l.id}">${avatar(l.name,36)}<span><strong>${esc(l.name)}</strong><small>${esc(program(l))}</small></span>${icon('chevron')}</button>`).join('')}</section>`:''}
   <div class="dash-section"><h2>Показатели</h2><span class="dash-date">${icon('calendar',16)}${today()}</span></div>
   <div class="metrics">
    ${metric('Заявки',series('new',1,30)[0],'За 30 дней','inbox','#7550ed','leads',series('new',11,3))}
@@ -127,6 +152,8 @@ function home(){
  </div>`;
 }
 U.render=()=>{
+ if(U.page!=='home'||U.user.role!=='teacher')queueOpened=undefined;
+ else queueOpened??=performance.now();
  const l=U.lead(U.id)||(U.user.role==='student'?U.lead(U.user.id):null);
  const screen={home,leads:()=>U.list(false),students:()=>U.list(true),lead:()=>l?U.detail(l):U.list(true),library:()=>U.library(),team:()=>U.team(),schedule:()=>U.schedule(l||undefined),study:()=>l?.plan&&['learning','done'].includes(l.status)?U.study(l)+U.offers(l):l?U.detail(l):U.list(true),analytics:()=>U.analytics(),notifications:()=>U.notifications(),settings:()=>U.settings(),interview:()=>l&&['interview','offer'].includes(l.status)&&U.user.role!=='teacher'?U.interview(l):l?U.detail(l):U.list(false)};
  if(!Object.hasOwn(screen,U.page)||(!H.admin(U.user)&&!byRole[U.user.role].includes(U.page)&&!['settings','notifications','interview','study','lead'].includes(U.page)))U.page='home';

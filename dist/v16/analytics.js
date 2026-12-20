@@ -13,9 +13,9 @@
   const heading = (title,note='') => '<div class="hx-head"><h3>'+title+'</h3>'+(note?'<p class="muted small">'+note+'</p>':'')+'</div>';
   const period = {tab:'funnel',days:30,closed:false,range:0,from:'',to:''};
   let details = [];
-  const drill = (title,rows) => {
+  const drill = (title,rows,context) => {
     if (!rows.length) return 'disabled';
-    return 'data-hx-detail="'+(details.push({title,rows,org:U.s.org.id})-1)+'"';
+    return 'data-hx-detail="'+(details.push({title,rows,context,org:U.s.org.id})-1)+'"';
   };
   function groups(rows,key) {
     const result = new Map();
@@ -41,7 +41,9 @@
       if (!old || Date.parse(old.at)>at) row.e[event.type]=event;
     }
     return [...byId.values()].map(row => ({
-      ...row,won:!!(row.e.deal && row.e.offer && Date.parse(row.e.deal.at)>=Date.parse(row.e.offer.at)),
+      ...row,
+      booked:!!(row.e.booked && (!row.e.offer || Date.parse(row.e.booked.at)<=Date.parse(row.e.offer.at))),
+      won:!!(row.e.deal && row.e.offer && Date.parse(row.e.deal.at)>=Date.parse(row.e.offer.at)),
     }));
   }
   const inRange = (iso,from,to) => !!iso && day(iso)>=from && day(iso)<=to;
@@ -67,7 +69,7 @@
   function detailModal(entry) {
     if (!entry || !H.admin(U.user) || entry.org !== U.s.org.id) return;
     const rows = [...entry.rows].sort((a,b) => String(b.at || '').localeCompare(a.at || ''));
-    U.modal(entry.title, '<div class="hx-list">'+rows.map(({l,at,note,actor,go}) =>
+    U.modal(entry.title, (entry.context?'<p class="small muted">'+esc(entry.context)+'</p>':'')+'<div class="hx-list">'+rows.map(({l,at,note,actor,go}) =>
       '<button class="hx-person" data-hx-go="'+esc(go || 'lead')+'" data-hx-id="'+esc(l.id)+'">'+
       U.avatar(l.name,36)+'<span><strong>'+esc(l.name)+'</strong><span class="small muted">'+
       esc(note || l.plan?.name || H.status[l.status])+(actor?' · '+esc(actor):'')+'</span></span>'+
@@ -129,6 +131,87 @@
         '<span class="'+(i%2?'hx-odd':'')+'">'+fmt(b.start)+'</span></button>').join('')+
       '</div></div><output aria-live="polite">'+(items.length ? legend(buckets.findLast(b => b.rows.length)) : 'За выбранный период данных нет')+'</output></div>';
   }
+  const dateRange = (from,to) => fmt(from)+(from.slice(0,4)!==to.slice(0,4)?' '+from.slice(0,4):'')+' – '+fmt(to)+' '+to.slice(0,4);
+  const fraction = (n,d) => n+' из '+d+' · '+percent(n,d);
+  const route = r => r.booked ? 'По записи' : 'Без записи';
+
+  // The direct path skips booking. Its interviews count in completed interviews
+  // and deals, never in attendance among leads with a prior booking.
+  function funnelBars(created,range) {
+    const items = Object.keys(stages).map(key => created.filter(r => key==='booked'?r.booked:r.e[key]));
+    const context = 'По дате создания заявки · '+range;
+    return '<div class="hx-bars hx-flow">'+Object.entries(stages).map(([key,label],i) => {
+      const set=items[i], prev=items[i-1];
+      const explain = r => key==='offer' ? route(r) : H.status[key];
+      const size = created.length ? 100*set.length/created.length : 0;
+      const leadCount = i ? prev.filter(r=>key==='booked'?r.booked:r.e[key]).length : set.length;
+      const options = drill(label,eventRows(set,key,explain),context);
+      const head = '<button class="hx-stage" '+options+'><span>'+label+'</span><strong>'+set.length+'</strong>'+
+        '<span class="hx-track"><i style="--hx-bar:'+colors[i]+';width:'+size+'%;animation-delay:'+i*35+'ms"></i></span>'+
+        (i && key!=='offer'?'<span class="small hx-ratio">'+fraction(leadCount,prev.length)+'</span>':'')+'</button>';
+      if (key!=='offer') return head;
+      const withBooking = set.filter(r=>r.booked), direct = set.filter(r=>!r.booked);
+      return head+'<div class="hx-branches small">'+
+        '<button '+drill('Интервью по записи',eventRows(withBooking,key,route),context)+'>'+
+        '<span>'+withBooking.length+' из '+prev.length+' по записи</span><b>'+percent(withBooking.length,prev.length)+'</b></button>'+
+        '<button '+drill('Интервью без записи',eventRows(direct,key,route),context)+'>'+
+        '<span>'+direct.length+' без записи</span></button></div>';
+    }).join('')+'</div>';
+  }
+
+  const duration = ms => {
+    if (ms<1000) return 'менее 1 с';
+    const sec=Math.round(ms/1000);
+    if (sec<60) return sec+' с';
+    if (sec<3600) return Math.floor(sec/60)+' мин'+(sec%60?' '+sec%60+' с':'');
+    return Math.floor(sec/3600)+' ч'+(Math.floor(sec/60)%60?' '+Math.floor(sec/60)%60+' мин':'');
+  };
+  const median = values => {
+    const sorted=values.sort((a,b)=>a-b),mid=Math.floor(sorted.length/2);
+    return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
+  };
+  function workflow(interviews,rows,range,from,to) {
+    const now=Date.now(), byId=new Map(rows.map(r=>[r.l.id,r]));
+    const reopened=new Map(), queue=[];
+    for (const e of U.s.events||[]) {
+      if (e.type!=='interview' && e.type!=='study.review') continue;
+      const r=byId.get(e.leadId), at=Date.parse(e.at);
+      if (!r || !Number.isFinite(at) || at>now) continue;
+      if (e.type==='interview' && r.e.offer && at>Date.parse(r.e.offer.at)) {
+        const old=reopened.get(r.l.id);
+        if (!old || at<Date.parse(old.at)) reopened.set(r.l.id,e);
+      }
+      if (e.type==='study.review' && inRange(e.at,from,to) && Number.isFinite(e.queueMs) && e.queueMs>=0)
+        queue.push({l:r.l,actor:e.actor,at:e.at,value:e.queueMs,note:duration(e.queueMs)});
+    }
+    const context='По первому завершённому интервью · '+range;
+    const elapsed=interviews.flatMap(r=>{
+      const ms=Date.parse(r.e.offer.at)-Date.parse(r.e.interview?.at);
+      return ms>=0?[{l:r.l,at:r.e.offer.at,value:ms,note:duration(ms)}]:[];
+    });
+    const edits=interviews.flatMap(r=>{
+      const n=r.e.offer.manualEdits;
+      return Number.isSafeInteger(n)&&n>=0?[{l:r.l,at:r.e.offer.at,value:n,note:'Правок · '+n}]:[];
+    });
+    const repeats=interviews.filter(r=>reopened.has(r.l.id)).map(r=>{
+      const {at,actor}=reopened.get(r.l.id);
+      return {l:r.l,at,actor,note:'Повторное интервью · предложение от '+fmt(r.e.offer.at)};
+    });
+    const measure=(label,sample,format,note=context)=>{
+      const n=sample.length,detail=drill(label,sample,note);
+      return '<button class="hx-pair" '+detail+'><span>'+label+'</span><span><b>'+
+        (n?format(median(sample.map(r=>r.value))):'—')+'</b><span class="small muted">'+
+        (n?'Замеров · '+n:'Нет замеров')+'</span></span></button>';
+    };
+    return '<details class="hx-work"><summary>Как проходит работа</summary><div class="hx-list">'+
+      '<p class="small muted">'+context+'. Для времени и числа правок показаны медианы.</p>'+
+      measure('От начала интервью до предложения',elapsed,duration)+
+      measure('Ручные правки плана',edits,n=>n.toLocaleString('ru-RU'))+
+      '<button class="hx-pair" '+drill('Повторно открывали интервью',repeats,context)+'>'+
+      '<span>Вернулись к интервью после предложения</span><b>'+fraction(repeats.length,interviews.length)+'</b></button>'+
+      '<p class="muted small">По дате проверки · '+range+'. Учитываем переходы из очереди преподавателя.</p>'+
+      measure('От открытия очереди до просмотра ответа',queue,duration,'По дате проверки · '+range)+'</div></details>';
+  }
   function funnel(rows,from,to) {
     const raw = cohort(rows,from,to,false);
     const interviews = cohort(rows,from,to,period.closed);
@@ -141,7 +224,7 @@
     const dropped = created.filter(r => r.e.lost && !r.e.deal);
     const detailsFor = set => eventRows(set,'offer',r => r.won ? 'Сделка · '+fmt(r.e.deal.at) :
       r.e.lost ? (r.l.reason || 'Отказ') : 'Ожидаем решения');
-    const funnelItems = Object.keys(stages).map(key => created.filter(r => r.e[key]));
+    const rangeLabel = dateRange(from,to);
     const conversion = percent(won.length,interviews.length);
     const length = Math.round((Date.parse(to)-Date.parse(from))/86400000)+1;
     const prior = period.days && interviews.length ? cohort(rows,H.date(from,-length),H.date(from,-1),period.closed) : [];
@@ -154,20 +237,16 @@
       comparison='<button class="hx-compare small" '+drill('Интервью · '+range,detailsFor(prior))+
         '><span class="tag '+(change>0?'green':change<0?'amber':'')+'">'+text+'</span><span>'+range+' · '+percent(previous,prior.length)+'</span></button>';
     }
-    return '<div class="glass hx-hero"><div class="hx-kpi"><h3>Сделки после интервью</h3><button class="hx-num" '+
-      drill('Результаты интервью',detailsFor(interviews))+'>'+conversion+'</button><p>'+
+    return '<div class="glass hx-hero"><div class="hx-kpi"><h3>Сделки после интервью</h3><span class="muted small">По дате первого завершённого интервью · '+rangeLabel+'</span><button class="hx-num" '+
+      drill('Результаты интервью',detailsFor(interviews),'По дате первого завершённого интервью · '+rangeLabel)+'>'+conversion+'</button><p>'+
       'Сделки · '+won.length+'<br>Завершённые интервью · '+interviews.length+'</p>'+comparison+'<label class="hx-check"><input data-hx-closed type="checkbox" '+
       (period.closed?'checked':'')+'>Исключить открытые заявки</label></div>'+
       trend(interviews,from,to,r=>r.e.offer.at,r=>r.won,detailsFor)+'</div>'+
       '<div class="hx-metrics">'+metric('Сделки',won.length,'после интервью',eventRows(won,'deal'),'hx-ok')+
       metric('Отказы',lost.length,'после интервью',eventRows(lost,'lost',r => r.e.lost?.detail || r.l.reason || 'Причина не указана'))+
       metric('Ожидают решения',pending.length,period.closed?'вне расчёта':'в расчёте',detailsFor(pending))+'</div>'+
-      '<div class="grid2"><section class="glass stack">'+heading('Воронка','По дате заявки. Доля перехода с предыдущего этапа.')+
-      '<div class="hx-bars">'+Object.entries(stages).map(([key,label],i) => {
-        const set = funnelItems[i], prev = funnelItems[i-1];
-        const rate = i ? percent(prev.filter(r=>r.e[key]).length,prev.length) : 'Всего';
-        return bar(label,eventRows(set,key),created.length,rate,colors[i],i);
-      }).join('')+'</div></section>'+
+      '<div class="grid2"><section class="glass stack">'+heading('Воронка','По дате создания заявки · '+rangeLabel)+
+      funnelBars(created,rangeLabel)+workflow(interviews,rows,rangeLabel,from,to)+'</section>'+
       '<div class="stack"><section class="glass stack">'+heading('Результаты программ',done.length+' из '+started.length+' завершили обучение · '+percent(done.length,started.length))+
       (started.length ? '<div class="hx-list">'+groups(started,r => r.l.plan?.name || 'Без названия').map(([name,set])=>{
         const passed = set.filter(r=>r.e.done).length;
@@ -294,7 +373,7 @@
     return '<div class="stack hx"><div class="between"><div class="tabs">'+Object.entries({
       funnel:'Воронка',capacity:'Команда',sales:'Допродажи'
     }).map(([id,label])=>'<button data-hx-tab="'+id+'" class="'+(period.tab===id?'active':'')+'" aria-pressed="'+(period.tab===id)+'">'+label+'</button>').join('')+
-      '</div>'+(period.tab!=='capacity' ? '<div class="row"><button class="btn sm" data-hx-dates-open aria-label="Выбрать даты">'+U.icon('calendar',15)+fmt(start)+(start.slice(0,4)!==end.slice(0,4)?' '+start.slice(0,4):'')+' – '+fmt(end)+' '+end.slice(0,4)+'</button><select aria-label="Период аналитики" data-hx-days>'+
+      '</div>'+(period.tab!=='capacity' ? '<div class="row"><button class="btn sm" data-hx-dates-open aria-label="Выбрать даты">'+U.icon('calendar',15)+dateRange(start,end)+'</button><select aria-label="Период аналитики" data-hx-days>'+
         [[30,'30 дней'],[90,'90 дней'],[180,'180 дней'],[365,'365 дней'],[0,'Всё время'],[-1,'Свой период']].map(([value,label])=>
           '<option value="'+value+'" '+(period.days===value?'selected':'')+'>'+label+'</option>').join('')+'</select></div>':'')+'</div>'+
       (period.tab==='capacity'?capacity():period.tab==='sales'?sales(start,end):funnel(rows,start,end))+'</div>';

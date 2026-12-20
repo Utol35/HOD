@@ -65,6 +65,7 @@ for (const program of H.programs) {
     assert.equal(rows.length,topic.live);
     for (const lesson of rows) {
       const rec={...report,lessonId:lesson.id};
+      if (H.studyChoices(l,lesson).length>1) await act(teacher,'approve',{lessonId:lesson.id,options:[lesson.topicId]});
       await act(teacher,'report',rec);
       const before=H.studySummary(l).hours;
       await act(teacher,'report',{...rec,success:'Обновление'});
@@ -140,7 +141,15 @@ for (const program of H.programs) {
   const available=H.studyChoices(l,next);
   assert.equal(available.length,2);
   const target=available[1], other=target.swap, id=next.topicId;
+  await assert.rejects(act(teacher,'report',{...report,lessonId:next.id}));
+  const isolated=make(p);
+  const first=H.studySummary(isolated.l).next;
+  await isolated.act(teacher,'approve',{lessonId:first.id, options:[target.topic.id]});
+  assert.equal(first.topicId,target.topic.id);
+  await isolated.act(teacher,'report',{...report,lessonId:first.id});
+  assert.equal(isolated.l.reports[0].topicId,target.topic.id);
   await act(teacher,'approve',{lessonId:next.id,options:available.map(x=>x.topic.id)});
+  await assert.rejects(act(teacher,'report',{...report,lessonId:next.id}));
   await assert.rejects(act(student,'choose',{lessonId:next.id,topicId:p.topics[2].id}));
   await act(student,'choose',{lessonId:next.id,topicId:target.topic.id});
   assert.equal(next.topicId,target.topic.id);
@@ -234,3 +243,89 @@ for (const l of demo.leads.filter(x=>['learning','done'].includes(x.status))) {
   }
 }
 console.log('Learning UI: '+renders+' role-projected demo sections rendered and checked.');
+
+// v17. A completed time budget does not mean the project has passed. A review
+// from the teacher's queue must open the precise submission, including revisions.
+{
+  assert.equal(new Set(H.programs.map(p=>H.finalRubric({programId:p.id}))).size,H.programs.length);
+  assert.doesNotMatch(H.finalRubric({programId:'data'}),/апрел|майск/i);
+  assert.match(H.finalRubric({programId:'data'}),/SQL/);
+  assert.match(H.finalRubric({programId:'custom',name:'Мой курс'}),/Мой курс/);
+  const {s,l,act}=make(H.programs[0]);
+  current=l;
+  U.s=s;
+  U.user=student;
+  const as=user=>{U.user=user;U.render();};
+  const click=(study,key)=>onClick({target:{closest:()=>({dataset:{study,key}})}});
+  let shown='',warning='';
+  U.toast=message=>{warning=message;};
+  U.modal=(_,html)=>{
+    shown=html;
+    return {querySelector:()=>({addEventListener(){},querySelector:()=>null})};
+  };
+  as(student);
+  assert.match(output,/Назначено/);
+  assert.doesNotMatch(output,/data-study="choose"/);
+  const next=H.studySummary(l).next;
+  as(teacher);
+  click('report',next.id);
+  assert.ok(shown.includes('Далее по плану')&&shown.includes(teacher.name));
+  for (const t of l.plan.topics) {
+    for (const row of H.studySummary(l).lectures.filter(q=>q.topicId===t.id)) {
+      if (H.studyChoices(l,row).length>1) await act(teacher,'approve',{lessonId:row.id,options:[row.topicId]});
+      await act(teacher,'report',{...report,lessonId:row.id});
+    }
+    await act(teacher,'assign',assign(t.id));
+    await act(student,'submit',submit(l.checks.at(-1)));
+    await act(teacher,'review',review(l.checks.at(-1)));
+  }
+  for (const w of l.weeks.filter(w=>w.self)) await act(student,'self',{start:w.start,hours:w.self});
+  await act(teacher,'assign',{...assign('','final'),criteria:H.finalRubric(l.plan)});
+  const final=l.checks.at(-1);
+  const answer='Запрос №1 <идея>';
+  await act(student,'submit',{...submit(final),answer});
+  const first=structuredClone(final.attempts[0]);
+  await act(teacher,'review',review(final,false));
+  as(student);
+  assert.ok(output.includes('48 из 48 ч') && output.includes('6 из 6') && output.includes('Доработка'));
+  assert.doesNotMatch(output,/>100%<|Открыть сертификат/);
+  assert.match(output,/Исправить проект/);
+  click('submit',final.id);
+  assert.ok(shown.includes('Уточните границы выборки') && shown.includes('Запрос №1 &lt;идея&gt;</textarea>'));
+  assert.match(shown,/value="https:\/\/example.org\/report"/);
+  await act(student,'submit',{...submit(final),answer:'Запрос №2'});
+  assert.equal(final.attempts[0].answer,first.answer);
+  assert.equal(l.certificate,null);
+  click('tab','checks');
+  assert.ok(output.includes('Попытка 1')&&output.includes('Попытка 2'));
+  as(teacher);
+  U.reviewAttempt(l.id,final.id,'STALE');
+  assert.match(warning,/изменена/);
+  U.reviewAttempt(l.id,final.id,final.attempts[1].at);
+  assert.ok(shown.includes('Запрос №1') && shown.includes('Запрос №2') && shown.includes('Уточните границы выборки'));
+  await act(teacher,'review',review(final));
+  current=structuredClone(l);
+  as(student);
+  assert.match(output,/Открыть сертификат/);
+  assert.doesNotMatch(output,/Исправить проект/);
+  assert.equal(current.certificate.checkId,final.id);
+}
+{
+  const {s,l,act}=make(H.programs[0]);
+  current=l;
+  U.s=s;
+  U.user=teacher;
+  for(const [i,t] of l.plan.topics.slice(0,2).entries()) {
+    await act(teacher,'assign',{...assign(t.id,'diagnostic'),criteria:'Критерий №'+i});
+    await act(student,'submit',{...submit(l.checks.at(-1)),answer:'Ответ №'+i});
+  }
+  let shown='';
+  U.modal=(_,html)=>{shown=html;return {querySelector:()=>({addEventListener(){},querySelector:()=>null})};};
+  for(const i of [1,0]) {
+    const check=l.checks[i];
+    U.reviewAttempt(l.id,check.id,check.attempts[0].at);
+    assert.ok(shown.includes('Ответ №'+i)&&shown.includes('Критерий №'+i));
+    assert.ok(!shown.includes('Ответ №'+(1-i)));
+  }
+}
+console.log('v17 · 14 финальных критериев, назначение, выбор, две работы в очереди, доработка и выдача после защиты — OK');
